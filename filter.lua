@@ -1,10 +1,5 @@
 --[[
-	filter.lua - Filter list management for XanChat
-	Improvements:
-	- Simplified frame creation with consolidated backdrop setup
-	- Reduced redundant checks in buildFilterList
-	- Better early returns throughout
-	- Improved searchFilterList efficiency
+	filter.lua - Stylized player name filter list for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -219,12 +214,13 @@ local function buildFilterList()
 		bar_chk:SetEnabled(not isRestricted())
 
 		bar_chk:SetScript("OnClick", function(self)
-			if not guardRestricted() and self.xData and self.xData.name then
-				local isChecked = self:GetChecked()
-				local targetTable = isCore and XCHT_DB.filterList.core or XCHT_DB.filterList.custom
-				targetTable[self.xData.name] = isChecked
-				self:SetChecked(isChecked)
+			if not self.xData or not self.xData.name then return end
+			local targetTable = (self.xData.val == 1) and XCHT_DB.filterList.core or XCHT_DB.filterList.custom
+			if guardRestricted() then
+				self:SetChecked(targetTable[self.xData.name] and true or false)
+				return
 			end
+			targetTable[self.xData.name] = self:GetChecked() and true or false
 		end)
 
 		barSlot:Show()
@@ -238,28 +234,34 @@ end
 -- FILTER SEARCH
 -- ============================================================================
 
-function addon:searchFilterList(event, text)
-	local filterList = XCHT_DB.filterList
-	if not filterList or not event then return false end
+-- Custom entries match any event that contains the text, e.g. "_NOTICE"
+local customMatchCache = {}
 
-	if addon.DebugPrint then
-		local textDump = addon.dbgSafeValue and addon.dbgSafeValue(text) or (addon.DebugValue and addon.DebugValue(text) or "<text>")
-		addon.DebugPrint("searchFilterList: event="..tostring(event).." text="..textDump)
-	end
+function addon:searchFilterList(event)
+	local filterList = XCHT_DB and XCHT_DB.filterList
+	if not filterList or type(event) ~= "string" then return false end
 
 	if filterList.core and filterList.core[event] then
-		if addon.DebugPrint then addon.DebugPrint("searchFilterList: core match") end
 		return true
 	end
 
-	for k, v in pairs(filterList.custom or {}) do
-		if v and strfind(event, k, 1, true) then
-			if addon.DebugPrint then addon.DebugPrint("searchFilterList: custom match key="..tostring(k)) end
-			return true
+	local custom = filterList.custom
+	if not custom then return false end
+
+	for k, v in pairs(custom) do
+		if v then
+			local key = event.."\001"..k
+			local found = customMatchCache[key]
+			if found == nil then
+				found = strfind(event, k, 1, true) ~= nil
+				customMatchCache[key] = found
+			end
+			if found then
+				return true
+			end
 		end
 	end
 
-	if addon.DebugPrint then addon.DebugPrint("searchFilterList: no match") end
 	return false
 end
 

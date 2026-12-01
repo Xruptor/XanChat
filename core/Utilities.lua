@@ -1,11 +1,5 @@
 --[[
-	Utilities.lua - Utility functions for XanChat
-	Improvements:
-	- Consolidated secret value checks
-	- Improved ApplyDefaults efficiency
-	- Simplified SafeType with inline check
-	- Better function organization
-	- Removed redundant isNotSafeStr logic
+	Utilities.lua - Shared helpers, secret value checks and client API compatibility for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -14,45 +8,66 @@ local addon = _G[ADDON_NAME]
 addon.private = private or addon.private
 addon.L = (private and private.L) or addon.L or {}
 
+local type = type
+local select = select
+
+-- ============================================================================
+-- CLIENT CONSTANTS
+-- ============================================================================
+-- NUM_CHAT_WINDOWS and MAX_WOW_CHAT_CHANNELS only exist as globals on newer clients when
+-- the deprecation fallbacks are loaded, so always fall back to the Constants table.
+
+local chatConstants = _G.Constants and _G.Constants.ChatFrameConstants
+
+local function GetNumChatWindows()
+	return _G.NUM_CHAT_WINDOWS or (chatConstants and chatConstants.MaxChatWindows) or 10
+end
+
+local function GetMaxChatChannels()
+	return _G.MAX_WOW_CHAT_CHANNELS or (chatConstants and chatConstants.MaxChatChannels) or 20
+end
+
 -- ============================================================================
 -- INSTANCE DETECTION
 -- ============================================================================
 
 local function isInAnyInstance()
-	return _G.IsInInstance and select(1, _G.IsInInstance()) or false
+	if not _G.IsInInstance then return false end
+	return (_G.IsInInstance()) and true or false
 end
 
 -- ============================================================================
 -- SECRET VALUE PROTECTION
 -- ============================================================================
+-- issecretvalue/canaccessvalue accept any value and never raise, so they are called directly.
+-- Clients without them have no secret values at all.
+
+local issecretvalue = _G.issecretvalue
+local canaccessvalue = _G.canaccessvalue
+
+local isSecretValue
+if type(issecretvalue) == "function" then
+	-- never compare the value itself here, comparisons on secret values are not allowed
+	isSecretValue = function(v)
+		return issecretvalue(v) and true or false
+	end
+else
+	isSecretValue = function() return false end
+end
+
+local canAccessValue
+if type(canaccessvalue) == "function" then
+	canAccessValue = function(v)
+		return canaccessvalue(v) and true or false
+	end
+else
+	canAccessValue = function() return true end
+end
 
 local function SafeType(v)
-	local ok, result = pcall(_G.type, v)
-	return ok and result or nil
+	return type(v)
 end
 
--- issecretvalue fails by raising an error on secret values
-local function isSecretValue(v)
-	local fn = _G.issecretvalue
-	if type(fn) ~= "function" then
-		return false
-	end
-
-	local ok, res = pcall(fn, v)
-	return not (ok and not res)
-end
-
-local function canAccessValue(v)
-	local fn = _G.canaccessvalue
-	if type(fn) ~= "function" then
-		return true
-	end
-
-	local ok, res = pcall(fn, v)
-	return ok and res
-end
-
--- Apply default values to a target table if keys are missing
 local function ApplyDefaults(target, defaults)
 	if not target or not defaults then return end
 
@@ -63,12 +78,11 @@ local function ApplyDefaults(target, defaults)
 	end
 end
 
--- Check if a value is a safe, accessible string
+-- A string we are allowed to read, compare and run string functions on
 local function isSafeString(v)
-	return not isSecretValue(v) and canAccessValue(v) and SafeType(v) == "string"
+	return type(v) == "string" and not isSecretValue(v) and canAccessValue(v)
 end
 
--- Return safe string representation for display
 local function safestr(v)
 	if isSecretValue(v) then
 		return "<secret-string>"
@@ -76,37 +90,33 @@ local function safestr(v)
 	if not canAccessValue(v) then
 		return "<inaccessible-string>"
 	end
-	if SafeType(v) ~= "string" then
+	if type(v) ~= "string" then
 		return ""
 	end
 	return v
 end
 
--- Return boolean indicating if value requires safe string handling
+-- true when the value cannot be treated as a normal string
 local function safestr_bool(v)
-	return isSecretValue(v) or not canAccessValue(v) or SafeType(v) ~= "string"
+	return not isSafeString(v)
 end
 
 -- ============================================================================
--- SAFE STRING OPERATIONS FOR SECRET VALUES
+-- SAFE STRING OPERATIONS
 -- ============================================================================
 
--- Safely perform string.match, returns nil on error (e.g., secret values)
 local function SafeMatch(str, pattern, init)
 	if not isSafeString(str) then return nil end
 	local ok, result = pcall(string.match, str, pattern, init)
 	return ok and result or nil
 end
 
--- Safely perform string.gsub, returns original string on error
 local function SafeGSub(str, pattern, repl, n)
 	if not isSafeString(str) then return str end
 	local ok, result = pcall(string.gsub, str, pattern, repl, n)
 	return ok and result or str
 end
 
--- Safely perform string.format, returns original string on error
--- Takes a table of args for Lua 5.1 compatibility
 local function SafeFormat(fmt, args)
 	if not isSafeString(fmt) then return fmt end
 	if type(args) ~= "table" then return fmt end
@@ -114,226 +124,334 @@ local function SafeFormat(fmt, args)
 	return ok and result or fmt
 end
 
+local function SafePack(...)
+	if _G.SafePack then
+		return _G.SafePack(...)
+	end
+	return { n = select("#", ...), ... }
+end
+
 -- ============================================================================
--- CHAT FRAME ROUTING
+-- BLIZZARD CHAT API COMPATIBILITY
 -- ============================================================================
+-- Newer clients moved most chat helpers into ChatFrameUtil. Older frozen clients
+-- (Wrath/Cata Classic) still use the global versions.
 
--- Check if a chat frame is valid and should receive messages
-local function isChatFrameValid(frame)
-	if not frame then return false end
-	if type(frame) ~= "table" then return false end
-	if not frame.GetObjectType then return false end
-	if frame:GetObjectType() ~= "Frame" then return false end
+local ChatFrameUtil = _G.ChatFrameUtil
+local API = {}
 
-	-- Check if frame is registered in CHAT_FRAMES
-	local frameName = frame:GetName()
-	if not frameName then return false end
-
-	if _G.CHAT_FRAMES then
-		for _, name in ipairs(_G.CHAT_FRAMES) do
-			if name == frameName then
-				return true
-			end
-		end
+function API.GetChatCategory(chatType)
+	if ChatFrameUtil and ChatFrameUtil.GetChatCategory then
+		return ChatFrameUtil.GetChatCategory(chatType)
+	elseif _G.Chat_GetChatCategory then
+		return _G.Chat_GetChatCategory(chatType)
 	end
-
-	return false
+	return chatType
 end
 
--- Check if a frame is visible (shown and not hidden)
-local function isFrameVisible(frame)
-	if not frame then return false end
-
-	-- Check IsShown safely
-	local isShown = true
-	if frame.IsShown then
-		local ok = pcall(function()
-			isShown = frame:IsShown()
-		end)
-		if not ok then
-			isShown = true
-		end
+function API.AddMessageEventFilter(event, func)
+	if ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter then
+		return ChatFrameUtil.AddMessageEventFilter(event, func)
+	elseif _G.ChatFrame_AddMessageEventFilter then
+		return _G.ChatFrame_AddMessageEventFilter(event, func)
 	end
-
-	return isShown
 end
 
--- Check if a frame is the active tab in its dock
--- When frames are docked together, only the active tab receives messages
-local function isActiveDockTab(frame)
-	if not frame then return false end
-
-	-- If the frame isn't docked, it's always "active" for receiving messages
-	local isDocked = false
-	if frame.IsDocked then
-		local ok = pcall(function()
-			isDocked = frame:IsDocked()
-		end)
-		if not ok then
-			isDocked = false
-		end
+function API.RemoveMessageEventFilter(event, func)
+	if ChatFrameUtil and ChatFrameUtil.RemoveMessageEventFilter then
+		return ChatFrameUtil.RemoveMessageEventFilter(event, func)
+	elseif _G.ChatFrame_RemoveMessageEventFilter then
+		return _G.ChatFrame_RemoveMessageEventFilter(event, func)
 	end
-
-	if not isDocked then
-		return true
-	end
-
-	-- Frame is docked - check if it's the selected frame in the dock
-	-- Use FCFDock_GetSelectedFrame if available (modern API)
-	if _G.FCFDock_GetSelectedFrame then
-		-- Get the dock for this frame
-		local dock = frame:GetDock()
-		if dock then
-			local selectedFrame = _G.FCFDock_GetSelectedFrame(dock)
-			return selectedFrame == frame
-		end
-	end
-
-	-- Fallback: check if the frame has a dock reference and compare
-	if frame.dock then
-		local dock = frame.dock
-		if dock.GetSelectedFrame then
-			local selectedFrame = dock:GetSelectedFrame()
-			return selectedFrame == frame
-		end
-	end
-
-	-- If we can't determine, assume active (conservative approach)
-	return true
 end
 
--- Get all chat frames that should receive a message for a given event/channel
--- Returns a table of frame objects that are valid, visible, and configured for the event
--- @param event string: The chat event (e.g., "CHAT_MSG_CHANNEL", "CHAT_MSG_GUILD")
--- @param channelNumber string|number|nil: Optional channel number for channel events
--- @return table: Array of chat frames that should receive the message
-local function getTargetChatFrames(event, channelNumber)
-	local targetFrames = {}
-
-	if not _G.CHAT_FRAMES then
-		return targetFrames
+-- Runs the registered message event filters once. Returns discard, arg1..argN
+function API.ProcessMessageEventFilters(frame, event, ...)
+	if ChatFrameUtil and ChatFrameUtil.ProcessMessageEventFilters then
+		return ChatFrameUtil.ProcessMessageEventFilters(frame, event, ...)
 	end
 
-	for i = 1, #_G.CHAT_FRAMES do
-		local frameName = _G.CHAT_FRAMES[i]
-		local frame = _G[frameName]
-
-		if not frame then
-			-- Try direct lookup
-			frame = _G["ChatFrame" .. i]
-		end
-
-		-- Check if frame is valid
-		if not isChatFrameValid(frame) then
-			-- skip this frame
-		elseif not isFrameVisible(frame) then
-			-- skip this frame
-		elseif not isActiveDockTab(frame) then
-			-- skip this frame (docked but not the active tab)
-		else
-			local shouldAdd = true
-
-			-- For channel events, check if the specific channel is enabled
-			if channelNumber and channelNumber ~= "" and channelNumber ~= "0" then
-				local channelNum = tostring(channelNumber)
-				local hasChannel = false
-
-				-- Check frame's channel list
-				if frame.channelList then
-					for _, chan in ipairs(frame.channelList) do
-						if tostring(chan) == channelNum then
-							hasChannel = true
-							break
-						end
-					end
-				end
-
-				-- Alternative check using Blizzard API
-				if not hasChannel and _G.FCF_IsChatFrameEnabledForChannel then
-					local ok, result = pcall(_G.FCF_IsChatFrameEnabledForChannel, frame, tonumber(channelNum))
-					if ok and result then
-						hasChannel = true
-					end
-				end
-
-				if not hasChannel then
-					shouldAdd = false
-				end
-			end
-
-			-- Add frame to target list
-			if shouldAdd then
-				table.insert(targetFrames, frame)
-			end
-		end
+	local filters = _G.ChatFrame_GetMessageEventFilters and _G.ChatFrame_GetMessageEventFilters(event)
+	if not filters then
+		return false, ...
 	end
 
-	return targetFrames
+	local args = SafePack(...)
+	for _, filterFunc in next, filters do
+		local results = SafePack(filterFunc(frame, event, unpack(args, 1, args.n)))
+		if results[1] then
+			return true
+		end
+		if results[2] then
+			args = SafePack(unpack(results, 2, results.n))
+		end
+	end
+	return false, unpack(args, 1, args.n)
+end
+
+function API.GetMobileEmbeddedTexture(r, g, b)
+	if ChatFrameUtil and ChatFrameUtil.GetMobileEmbeddedTexture then
+		return ChatFrameUtil.GetMobileEmbeddedTexture(r, g, b)
+	elseif _G.ChatFrame_GetMobileEmbeddedTexture then
+		return _G.ChatFrame_GetMobileEmbeddedTexture(r, g, b)
+	end
+	return ""
+end
+
+local function GetMentorChannelStatus(status, ruleset)
+	if ChatFrameUtil and ChatFrameUtil.GetMentorChannelStatus then
+		return ChatFrameUtil.GetMentorChannelStatus(status, ruleset)
+	elseif _G.ChatFrame_GetMentorChannelStatus then
+		return _G.ChatFrame_GetMentorChannelStatus(status, ruleset)
+	end
+end
+
+-- AFK/DND/GM/Guide/Newcomer flag in front of the player name
+function API.GetPFlag(specialFlag, zoneChannelID, channelIndex)
+	if type(specialFlag) ~= "string" or isSecretValue(specialFlag) or specialFlag == "" then
+		return ""
+	end
+
+	if ChatFrameUtil and ChatFrameUtil.GetPFlag then
+		local ok, flag = pcall(ChatFrameUtil.GetPFlag, specialFlag, zoneChannelID, channelIndex)
+		if ok then return flag or "" end
+	end
+
+	if specialFlag == "GM" or specialFlag == "DEV" then
+		return "|TInterface\\ChatFrame\\UI-ChatIcon-Blizz:12:20:0:0:32:16:4:28:0:16|t "
+	elseif specialFlag == "GUIDE" or specialFlag == "NEWCOMER" then
+		local Enum = _G.Enum
+		if not (Enum and Enum.PlayerMentorshipStatus and _G.C_ChatInfo and _G.C_ChatInfo.GetChannelRulesetForChannelID) then
+			return ""
+		end
+		local wanted = specialFlag == "GUIDE" and Enum.PlayerMentorshipStatus.Mentor or Enum.PlayerMentorshipStatus.Newcomer
+		local status = GetMentorChannelStatus(wanted, _G.C_ChatInfo.GetChannelRulesetForChannelID(zoneChannelID))
+		if status == Enum.PlayerMentorshipStatus.Mentor then
+			return (_G.NPEV2_CHAT_USER_TAG_GUIDE or "") .. " "
+		elseif status == Enum.PlayerMentorshipStatus.Newcomer then
+			return _G.NPEV2_CHAT_USER_TAG_NEWCOMER or ""
+		end
+		return ""
+	end
+
+	return _G["CHAT_FLAG_" .. specialFlag] or ""
+end
+
+-- Timestamp text the default UI would put in front of a chat line, or ""
+function API.GetTimestamp()
+	local fmt
+	if ChatFrameUtil and ChatFrameUtil.GetTimestampFormat then
+		fmt = ChatFrameUtil.GetTimestampFormat()
+	elseif _G.GetChatTimestampFormat then
+		fmt = _G.GetChatTimestampFormat()
+	end
+	if not fmt then return "" end
+
+	if _G.TimeUtil and _G.TimeUtil.BetterDate then
+		return _G.TimeUtil.BetterDate(fmt, time())
+	elseif _G.BetterDate then
+		return _G.BetterDate(fmt, time())
+	end
+	return date(fmt)
+end
+
+-- {skull} / {rt1} raid icons and {g1} group expressions, same as the default formatter.
+-- The C function accepts secret values, so this also works during chat lockdown.
+function API.ReplaceIconExpressions(msg, suppressRaidIcons, chatGroup)
+	if type(msg) ~= "string" then return msg end
+	local secret = isSecretValue(msg)
+	if not secret and not string.find(msg, "{", 1, true) then
+		return msg
+	end
+
+	local C_ChatInfo = _G.C_ChatInfo
+	if C_ChatInfo and C_ChatInfo.ReplaceIconAndGroupExpressions then
+		local noExpansion = false
+		if ChatFrameUtil and ChatFrameUtil.CanChatGroupPerformExpressionExpansion then
+			noExpansion = not ChatFrameUtil.CanChatGroupPerformExpressionExpansion(chatGroup)
+		end
+		local ok, result = pcall(C_ChatInfo.ReplaceIconAndGroupExpressions, msg, suppressRaidIcons and true or false, noExpansion)
+		if ok and result then return result end
+		return msg
+	end
+
+	if secret or suppressRaidIcons or not (_G.ICON_TAG_LIST and _G.ICON_LIST) then
+		return msg
+	end
+	return (string.gsub(msg, "%b{}", function(tag)
+		local term = string.lower(string.sub(tag, 2, -2))
+		local index = _G.ICON_TAG_LIST[term]
+		if index and _G.ICON_LIST[index] then
+			return _G.ICON_LIST[index] .. "0|t"
+		end
+	end))
+end
+
+-- Long runs of spaces are cut to 4 like the default UI. The C function accepts secret values.
+function API.RemoveExtraSpaces(msg)
+	if type(msg) ~= "string" then return msg end
+	local C_StringUtil = _G.C_StringUtil
+	if C_StringUtil and C_StringUtil.RemoveContiguousSpaces then
+		local ok, result = pcall(C_StringUtil.RemoveContiguousSpaces, msg, 4)
+		if ok and result then return result end
+		return msg
+	end
+	if isSecretValue(msg) then return msg end
+	return (string.gsub(msg, "     +", "    "))
+end
+
+-- Other addons can decorate sender names through Blizzard's sender name filters.
+-- The registry itself skips filters that cannot read a secret name.
+function API.ProcessSenderNameFilters(event, decoratedName, args)
+	if not (ChatFrameUtil and ChatFrameUtil.ProcessSenderNameFilters) or not args then
+		return decoratedName
+	end
+	local ok, result = pcall(ChatFrameUtil.ProcessSenderNameFilters, event, decoratedName, unpack(args, 1, args.n))
+	if ok and result ~= nil then
+		return result
+	end
+	return decoratedName
+end
+
+-- class, level (level only on clients that return it, it can be secret during lockdown)
+function API.GetClassAndLevelFromGUID(guid)
+	if type(guid) ~= "string" or not _G.GetPlayerInfoByGUID then return nil, nil end
+	if not isSecretValue(guid) and guid == "" then return nil, nil end
+	local ok, _, englishClass, _, _, _, _, _, level = pcall(_G.GetPlayerInfoByGUID, guid)
+	if not ok then return nil, nil end
+	return englishClass, level
+end
+
+-- Same chat target the default UI uses for access IDs and dedicated windows
+function API.GetChatTarget(chatGroup, playerTarget, channelTarget)
+	if chatGroup == "CHANNEL" or chatGroup == "BN_CONVERSATION" then
+		return tostring(channelTarget or "")
+	elseif chatGroup == "WHISPER" or chatGroup == "BN_WHISPER" then
+		if not isSafeString(playerTarget) then
+			return playerTarget
+		end
+		if string.sub(playerTarget, 1, 2) ~= "|K" then
+			return string.upper(playerTarget)
+		end
+		return playerTarget
+	end
+	return nil
+end
+
+function API.GetAccessID(chatType, chatTarget, chanSender)
+	if not _G.ChatHistory_GetAccessID then return 0 end
+	if isSecretValue(chatTarget) or isSecretValue(chanSender) then
+		local ok, id = pcall(_G.ChatHistory_GetAccessID, chatType, nil, nil)
+		return ok and id or 0
+	end
+	local ok, id = pcall(_G.ChatHistory_GetAccessID, chatType, chatTarget, chanSender)
+	return ok and id or 0
+end
+
+-- Whisper tab flashing for windows that are not currently visible
+function API.FlashTabIfNotShown(frame, info, chatType, chatGroup, chatTarget)
+	if not frame or not info or isSecretValue(chatTarget) then return end
+	if chatType ~= "WHISPER" and chatType ~= "BN_WHISPER" then return end
+
+	if ChatFrameUtil and ChatFrameUtil.FlashTabIfNotShown then
+		pcall(ChatFrameUtil.FlashTabIfNotShown, frame, info, chatType, chatGroup, chatTarget)
+		return
+	end
+
+	if frame:IsShown() then return end
+	local flash = (frame == _G.DEFAULT_CHAT_FRAME and info.flashTabOnGeneral) or (frame ~= _G.DEFAULT_CHAT_FRAME and info.flashTab)
+	if not flash then return end
+	if _G.FCFManager_ShouldSuppressMessageFlash and _G.FCFManager_ShouldSuppressMessageFlash(frame, chatGroup, chatTarget) then
+		return
+	end
+	if _G.FCF_StartAlertFlash then
+		_G.FCF_StartAlertFlash(frame)
+	end
+end
+
+-- "1. General - Elwynn Forest" or resolved community channel name
+function API.ResolvePrefixedChannelName(channelArg)
+	if not isSafeString(channelArg) or channelArg == "" then return "" end
+	local resolver = (ChatFrameUtil and ChatFrameUtil.ResolvePrefixedChannelName) or _G.ChatFrame_ResolvePrefixedChannelName
+	if resolver then
+		local ok, result = pcall(resolver, channelArg)
+		if ok and type(result) == "string" then return result end
+	end
+	return channelArg
 end
 
 -- ============================================================================
 -- CHAT EVENT CLASSIFICATION
 -- ============================================================================
 
--- System-only CHAT_MSG events where users cannot type/communicate
--- These events may contain format placeholders (%s, %d, etc.) in message text
--- chatType is the event name with "CHAT_MSG_" prefix removed
--- Source: Compare with SKIP_STYLING_EVENTS in PlayerNameStyling.lua
-local SYSTEM_ONLY_CHAT_EVENTS = {
-	-- Achievement system events
+-- The default UI shows these as plain arg1 text with no sender in front
+local ARG1_ONLY_TYPES = {
+	SYSTEM = true,
+	SKILL = true,
+	CURRENCY = true,
+	MONEY = true,
+	OPENING = true,
+	TRADESKILLS = true,
+	PET_INFO = true,
+	TARGETICONS = true,
+	BN_WHISPER_PLAYER_OFFLINE = true,
+	LOOT = true,
+}
+
+local function isArg1OnlyType(chatType)
+	if type(chatType) ~= "string" then return false end
+	if ARG1_ONLY_TYPES[chatType] then return true end
+	local p6, p7, p10 = string.sub(chatType, 1, 6), string.sub(chatType, 1, 7), string.sub(chatType, 1, 10)
+	return p7 == "COMBAT_" or p6 == "SPELL_" or p10 == "BG_SYSTEM_"
+end
+
+-- Achievement style messages where arg1 carries a %s for the player link
+local ACHIEVEMENT_TYPES = {
 	ACHIEVEMENT = true,
 	GUILD_ACHIEVEMENT = true,
+}
 
-	-- System notifications
+-- NPC speech: the format string has %s for the NPC name and the text can carry its own %s
+local function isNPCSpeechType(chatType)
+	if type(chatType) ~= "string" then return false end
+	return string.sub(chatType, 1, 7) == "MONSTER" or string.sub(chatType, 1, 9) == "RAID_BOSS"
+end
+
+-- System-only events: no user typed text in these
+local SYSTEM_ONLY_CHAT_EVENTS = {
+	ACHIEVEMENT = true,
+	GUILD_ACHIEVEMENT = true,
 	SYSTEM = true,
 	AFK = true,
 	DND = true,
 	IGNORED = true,
 	ERRORS = true,
 	ADDON = true,
-
-	-- Channel system messages (not user chat in channels)
 	CHANNEL_NOTICE = true,
 	CHANNEL_NOTICE_USER = true,
-
-	-- Combat and events
 	COMBAT_MISC_INFO = true,
 	COMBAT_XP_GAIN = true,
 	COMBAT_FACTION_CHANGE = true,
 	COMBAT_HONOR_GAIN = true,
-
-	-- Economy/Items
 	TRADESKILLS = true,
 	LOOT = true,
 	MONEY = true,
 	CURRENCY = true,
-
-	-- Pet system
 	PET_INFO = true,
 	PET_BATTLE_COMBAT_LOG = true,
 	PET_BATTLE_INFO = true,
-
-	-- NPC speech (not player-controlled)
 	MONSTER_SAY = true,
 	MONSTER_YELL = true,
 	MONSTER_WHISPER = true,
 	MONSTER_EMOTE = true,
 	MONSTER_PARTY = true,
 	MONSTER_RAID = true,
-
-	-- Raid boss emotes
 	RAID_BOSS_EMOTE = true,
 	RAID_BOSS_WHISPER = true,
-
-	-- Lockpicking/casting opening messages
 	OPENING = true,
-
-	-- Battleground system messages
 	BG_SYSTEM_ALLIANCE = true,
 	BG_SYSTEM_HORDE = true,
 	BG_SYSTEM_NEUTRAL = true,
-
-	-- Battle.net system notifications (not chat)
 	BN_INLINE_TOAST_ALERT = true,
 	BN_INLINE_TOAST_BROADCAST = true,
 	BN_INLINE_TOAST_BROADCAST_INFORM = true,
@@ -341,13 +459,12 @@ local SYSTEM_ONLY_CHAT_EVENTS = {
 	BN_WHISPER_PLAYER_OFFLINE = true,
 }
 
--- User chat events where players can type/communicate
--- These should NEVER have format placeholders replaced
+-- Events where players type the text
 local USER_CHAT_EVENTS = {
 	SAY = true,
 	YELL = true,
-	EMOTE = true,          -- Player /emote commands
-	TEXT_EMOTE = true,     -- Player emotes from emote menu
+	EMOTE = true,
+	TEXT_EMOTE = true,
 	WHISPER = true,
 	WHISPER_INFORM = true,
 	GUILD = true,
@@ -357,7 +474,9 @@ local USER_CHAT_EVENTS = {
 	RAID = true,
 	RAID_LEADER = true,
 	RAID_WARNING = true,
-	CHANNEL = true,        -- User chat channels (1-10)
+	INSTANCE_CHAT = true,
+	INSTANCE_CHAT_LEADER = true,
+	CHANNEL = true,
 	BN_WHISPER = true,
 	BN_WHISPER_INFORM = true,
 	BN_CONVERSATION = true,
@@ -365,23 +484,11 @@ local USER_CHAT_EVENTS = {
 	COMMUNITIES_CHANNEL = true,
 }
 
--- Check if a chat event type is a system-only event (not user chat)
--- @param chatType string: The chat type (e.g., "ACHIEVEMENT", "GUILD", "SAY")
--- @return boolean: true if this is a system-only event where users cannot type
 local function isSystemOnlyEvent(chatType)
-	if not chatType or type(chatType) ~= "string" then
-		return false
-	end
 	return SYSTEM_ONLY_CHAT_EVENTS[chatType] or false
 end
 
--- Check if a chat event type is a user chat event (players can type)
--- @param chatType string: The chat type (e.g., "GUILD", "SAY", "WHISPER")
--- @return boolean: true if this is a user chat event
 local function isUserChatEvent(chatType)
-	if not chatType or type(chatType) ~= "string" then
-		return false
-	end
 	return USER_CHAT_EVENTS[chatType] or false
 end
 
@@ -389,6 +496,9 @@ end
 -- EXPORT FUNCTIONS TO ADDON
 -- ============================================================================
 
+addon.API = API
+addon.GetNumChatWindows = GetNumChatWindows
+addon.GetMaxChatChannels = GetMaxChatChannels
 addon.isInAnyInstance = isInAnyInstance
 addon.ApplyDefaults = ApplyDefaults
 addon.isSecretValue = isSecretValue
@@ -400,10 +510,10 @@ addon.SafeType = SafeType
 addon.SafeMatch = SafeMatch
 addon.SafeGSub = SafeGSub
 addon.SafeFormat = SafeFormat
-addon.isChatFrameValid = isChatFrameValid
-addon.isFrameVisible = isFrameVisible
-addon.isActiveDockTab = isActiveDockTab
-addon.getTargetChatFrames = getTargetChatFrames
+addon.SafePack = SafePack
+addon.isArg1OnlyType = isArg1OnlyType
+addon.isNPCSpeechType = isNPCSpeechType
+addon.ACHIEVEMENT_TYPES = ACHIEVEMENT_TYPES
 addon.isSystemOnlyEvent = isSystemOnlyEvent
 addon.isUserChatEvent = isUserChatEvent
 addon.SYSTEM_ONLY_CHAT_EVENTS = SYSTEM_ONLY_CHAT_EVENTS
@@ -428,7 +538,7 @@ local function guardRestricted()
 end
 
 local function createDialogFrame(frameName, titleText)
-	local frame = _G.CreateFrame("frame", frameName, _G.UIParent, _G.BackdropTemplateMixin and "BackdropTemplate")
+	local frame = _G.CreateFrame("Frame", frameName, _G.UIParent, _G.BackdropTemplateMixin and "BackdropTemplate")
 	frame:SetFrameStrata("DIALOG")
 	frame:SetToplevel(true)
 	frame:EnableMouse(true)
@@ -451,9 +561,8 @@ local function createDialogFrame(frameName, titleText)
 	local closeButton = _G.CreateFrame("Button", nil, frame, "UIPanelCloseButton")
 	closeButton:SetPoint("TOPRIGHT", frame, -15, -8)
 
-	local header = frame:CreateFontString("$parentHeaderText", "ARTWORK", "GameFontNormalSmall")
+	local header = frame:CreateFontString("$parentHeaderText", "ARTWORK", "GameFontNormal")
 	header:SetJustifyH("LEFT")
-	header:SetFontObject("GameFontNormal")
 	header:SetPoint("CENTER", frame, "TOP", 0, -20)
 	header:SetText(titleText)
 
@@ -462,7 +571,7 @@ end
 
 local function createScrollFrame(parent, yOffset)
 	local scrollFrame = _G.CreateFrame("ScrollFrame", parent:GetName().."_Scroll", parent, "UIPanelScrollFrameTemplate")
-	local scrollChild = _G.CreateFrame("frame", parent:GetName().."_ScrollChild", scrollFrame, _G.BackdropTemplateMixin and "BackdropTemplate")
+	local scrollChild = _G.CreateFrame("Frame", parent:GetName().."_ScrollChild", scrollFrame, _G.BackdropTemplateMixin and "BackdropTemplate")
 	scrollFrame:SetPoint("TOPLEFT", 10, yOffset)
 	scrollFrame:SetPoint("BOTTOMRIGHT", -40, 70)
 	scrollFrame:SetScrollChild(scrollChild)

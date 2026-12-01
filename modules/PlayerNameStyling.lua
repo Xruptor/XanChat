@@ -1,11 +1,5 @@
 --[[
 	PlayerNameStyling.lua - Player name styling and formatting for XanChat
-	Improvements:
-	- Extracted class color lookup into helper function
-	- Simplified color extraction logic
-	- Consolidated player info retrieval
-	- Better early returns throughout
-	- Reduced code duplication in level coloring
 ]]
 
 local ADDON_NAME, private = ...
@@ -18,29 +12,33 @@ addon.L = (private and private.L) or addon.L or {}
 -- COLOR UTILITIES
 -- ============================================================================
 
+local function clamp01(v)
+	v = tonumber(v) or 1
+	if v < 0 then return 0 elseif v > 1 then return 1 end
+	return v
+end
+
 local function RGBAToHex(r, g, b, a)
-	r = math.min(math.max(tonumber(r) or 1, 0), 1)
-	g = math.min(math.max(tonumber(g) or 1, 0), 1)
-	b = math.min(math.max(tonumber(b) or 1, 0), 1)
-	a = math.min(math.max(tonumber(a) or 1, 0), 1)
-	return string.format("%02X%02X%02X%02X", a * 255, r * 255, g * 255, b * 255)
+	return string.format("%02X%02X%02X%02X", clamp01(a) * 255, clamp01(r) * 255, clamp01(g) * 255, clamp01(b) * 255)
 end
 
 local function HexToRGBA(hex)
 	if type(hex) ~= "string" or #hex < 8 then
 		return 1, 1, 1, 1
 	end
-	return tonumber("0x"..string.sub(hex, 3, 4), 10) / 255,
-		tonumber("0x"..string.sub(hex, 5, 6), 10) / 255,
-		tonumber("0x"..string.sub(hex, 7, 8), 10) / 255,
-		tonumber("0x"..string.sub(hex, 1, 2), 10) / 255
+	local a = tonumber(string.sub(hex, 1, 2), 16)
+	local r = tonumber(string.sub(hex, 3, 4), 16)
+	local g = tonumber(string.sub(hex, 5, 6), 16)
+	local b = tonumber(string.sub(hex, 7, 8), 16)
+	if not (a and r and g and b) then
+		return 1, 1, 1, 1
+	end
+	return r / 255, g / 255, b / 255, a / 255
 end
 
 local function wrapInColor(text, r, g, b)
 	if not text or text == "" or not r or not g or not b then return text end
-
-	local hexColor = RGBAToHex(r, g, b, 1)
-	return hexColor ~= "" and "|c"..hexColor..text.."|r" or text
+	return "|c"..RGBAToHex(r, g, b, 1)..text.."|r"
 end
 
 -- ============================================================================
@@ -51,13 +49,15 @@ local function addTimeRunningIcon(guid, stylizedName, isSecret)
 	if not stylizedName then
 		return ""
 	end
-	if not guid or isSecret or type(guid) ~= "string" then
+	if isSecret or type(guid) ~= "string" or addon.isSecretValue(guid) then
 		return stylizedName
 	end
 
-	if not (_G.C_ChatInfo and _G.C_ChatInfo.IsTimerunningPlayer) or
-	   not (_G.TimerunningUtil and _G.TimerunningUtil.AddSmallIcon) or
-	   not _G.C_ChatInfo.IsTimerunningPlayer(guid) then
+	local C_ChatInfo = _G.C_ChatInfo
+	if not (C_ChatInfo and C_ChatInfo.IsTimerunningPlayer and _G.TimerunningUtil and _G.TimerunningUtil.AddSmallIcon) then
+		return stylizedName
+	end
+	if not C_ChatInfo.IsTimerunningPlayer(guid) then
 		return stylizedName
 	end
 
@@ -81,6 +81,7 @@ local SKIP_STYLING_EVENTS = {
 	ERRORS = true,
 	CHANNEL_NOTICE = true,
 	CHANNEL_NOTICE_USER = true,
+	CHANNEL_LIST = true,
 	TRADESKILLS = true,
 	PET_INFO = true,
 	COMBAT_MISC_INFO = true,
@@ -88,62 +89,68 @@ local SKIP_STYLING_EVENTS = {
 	COMBAT_FACTION_CHANGE = true,
 	COMBAT_HONOR_GAIN = true,
 	IGNORED = true,
+	FILTERED = true,
+	RESTRICTED = true,
 	PING = true,
 	EMOTE = true,
 	TEXT_EMOTE = true,
-	-- NPC/non-player messages - should not get player styling
+	-- NPC/non-player messages
 	MONSTER_SAY = true,
 	MONSTER_YELL = true,
 	MONSTER_WHISPER = true,
 	MONSTER_EMOTE = true,
 	MONSTER_PARTY = true,
 	MONSTER_RAID = true,
-	-- Raid boss messages
 	RAID_BOSS_EMOTE = true,
 	RAID_BOSS_WHISPER = true,
-	-- Lockpicking/casting opening messages
 	OPENING = true,
-	-- Pet battle messages
 	PET_BATTLE_COMBAT_LOG = true,
 	PET_BATTLE_INFO = true,
-	-- Battleground system messages
 	BG_SYSTEM_ALLIANCE = true,
 	BG_SYSTEM_HORDE = true,
 	BG_SYSTEM_NEUTRAL = true,
-	-- Voice transcription
-	VOICE_TEXT = true
+	VOICE_TEXT = true,
+	-- plain text lines, the default UI never puts a player in front of these
+	LOOT = true,
+	MONEY = true,
+	CURRENCY = true,
+	SKILL = true,
+	TARGETICONS = true,
 }
 
 local function shouldSkipStyling(chatType)
-	return SKIP_STYLING_EVENTS and SKIP_STYLING_EVENTS[chatType]
+	return SKIP_STYLING_EVENTS[chatType] or false
 end
 
 -- ============================================================================
 -- HELPER FUNCTIONS
 -- ============================================================================
 
--- Get class color for a player class
 local function getClassColor(playerClass)
-	if not playerClass or playerClass == "" then return nil end
-
-	local classColorTable = _G.RAID_CLASS_COLORS or _G.CUSTOM_CLASS_COLORS
-	return classColorTable and classColorTable[playerClass]
+	if type(playerClass) ~= "string" or playerClass == "" then return nil end
+	local colors = _G.CUSTOM_CLASS_COLORS or _G.RAID_CLASS_COLORS
+	local color = colors and colors[playerClass]
+	if not color and _G.RAID_CLASS_COLORS then
+		color = _G.RAID_CLASS_COLORS[playerClass]
+	end
+	return color
 end
 
--- Get colored level text
-local function getColoredLevel(playerInfo)
-	if not playerInfo or not playerInfo.level then return "" end
-
-	local level = tonumber(playerInfo.level) or 0
-	if level <= 0 then return "" end
+local function getColoredLevel(level)
+	if type(level) ~= "number" or level <= 0 then return "" end
 
 	local colorFunc = _G.GetQuestDifficultyColor or _G.GetDifficultyColor
-	if not colorFunc then return "" end
+	if not colorFunc then return tostring(level) end
 
 	local difficultyColor = colorFunc(level)
-	if not difficultyColor then return "" end
+	if not difficultyColor then return tostring(level) end
 
 	return wrapInColor(tostring(level), difficultyColor.r, difficultyColor.g, difficultyColor.b)
+end
+
+local function str(v)
+	if v == nil then return "" end
+	return tostring(v)
 end
 
 -- ============================================================================
@@ -155,39 +162,37 @@ local function createPlayerLink(m, linkTarget, displayText)
 
 	local chatType = m.chat_type or ""
 
-	-- Handle achievement events
 	if chatType == "ACHIEVEMENT" or chatType == "GUILD_ACHIEVEMENT" then
-		return string.format("|Hplayer:%s|h[%s]|h", linkTarget, displayText)
+		return "|Hplayer:"..linkTarget.."|h["..displayText.."]|h"
 	end
 
-	-- Handle community channels
 	if chatType == "COMMUNITIES_CHANNEL" then
-		local isBattleNetCommunity = m.arg13 ~= nil and m.arg13 ~= 0
-		local messageInfo = _G.C_Club and _G.C_Club.GetInfoFromLastCommunityChatLine and _G.C_Club.GetInfoFromLastCommunityChatLine()
-
-		if messageInfo then
-			local clubId, streamId = messageInfo.clubId, messageInfo.streamId
-			if isBattleNetCommunity then
-				return string.format("|HBNplayerCommunity:%s:%s:%s:%s:%s:%s|h[%s]|h",
-					linkTarget, m.arg13, clubId, streamId, messageInfo.messageId.epoch, messageInfo.messageId.position, displayText)
-			else
-				return string.format("|HBNplayerCommunity:%s:%s:%s:%s:%s|h[%s]|h",
-					linkTarget, clubId, streamId, messageInfo.messageId.epoch, messageInfo.messageId.position, displayText)
-			end
+		local bnetID = m.arg13
+		local isBattleNetCommunity = bnetID ~= nil and (addon.isSecretValue(bnetID) or bnetID ~= 0)
+		local C_Club = _G.C_Club
+		local messageInfo, clubId, streamId
+		if C_Club and C_Club.GetInfoFromLastCommunityChatLine then
+			messageInfo, clubId, streamId = C_Club.GetInfoFromLastCommunityChatLine()
 		end
-		return "[" .. displayText .. "]"
+
+		if messageInfo and messageInfo.messageId then
+			local epoch, position = messageInfo.messageId.epoch, messageInfo.messageId.position
+			if isBattleNetCommunity then
+				return "|HBNplayerCommunity:"..linkTarget..":"..str(bnetID)..":"..str(clubId)..":"..str(streamId)..":"..str(epoch)..":"..str(position).."|h["..displayText.."]|h"
+			end
+			return "|HplayerCommunity:"..linkTarget..":"..str(clubId)..":"..str(streamId)..":"..str(epoch)..":"..str(position).."|h["..displayText.."]|h"
+		end
+		return "["..displayText.."]"
 	end
 
-	-- Handle Battle.net whisper events
 	if chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM" or chatType == "BN_CONVERSATION" then
 		if m.arg13 then
-			return string.format("|HBNplayer:%s:%s:%s:%s:%s|h[%s]|h", linkTarget, m.arg13, m.arg11 or 0, m.CHATGROUP or 0, m.chat_target or "", displayText)
+			return "|HBNplayer:"..linkTarget..":"..str(m.arg13)..":"..str(m.LINE_ID)..":"..str(m.CHATGROUP)..":"..str(m.chat_target).."|h["..displayText.."]|h"
 		end
-		return "[" .. displayText .. "]"
+		return "["..displayText.."]"
 	end
 
-	-- Handle regular player links
-	return string.format("|Hplayer:%s:%s:%s:%s|h[%s]|h", linkTarget, m.arg11 or 0, m.CHATGROUP or 0, m.chat_target or "", displayText)
+	return "|Hplayer:"..linkTarget..":"..str(m.LINE_ID)..":"..str(m.CHATGROUP)..":"..str(m.chat_target).."|h["..displayText.."]|h"
 end
 
 -- ============================================================================
@@ -195,185 +200,138 @@ end
 -- ============================================================================
 
 local function StylePlayerSection(m)
-	if not addon then return end
+	if not m then return end
 
-	local isSecret = addon.isSecretValue(m.player_name)
 	local chatType = m.chat_type or ""
-	local fullEvent = m.EVENT or ""
-
 	if shouldSkipStyling(chatType) then
-		if addon and addon.dbg then
-			addon.dbg("StylePlayerSection: skipping special event: "..addon.dbgSafeValue(chatType))
-		end
 		return
 	end
 
-	-- Check filter list for styling eligibility
-	local shouldStyle = addon.searchFilterList and addon.isFilterListEnabled and addon:searchFilterList(fullEvent, m.message_text or "")
-
-	if addon and addon.dbg then
-		addon.dbg("StylePlayerSection: enablePlayerChatStyle="..tostring(_G.XCHT_DB and _G.XCHT_DB.enablePlayerChatStyle).." isSecret="..tostring(isSecret).." shouldStyle="..tostring(shouldStyle))
-	end
-
-	-- Early exit if no player name
-	if not m.player_name or (not isSecret and m.player_name == "") then
+	local playerName = m.player_name
+	local isSecret = addon.isSecretValue(playerName)
+	if not playerName or (not isSecret and playerName == "") then
 		return
 	end
 
-	-- Get class color
-	local coloredPlayerName = m.player_name
+	local debugging = addon.debugChat
+	local db = _G.XCHT_DB
+	local styleEnabled = db and db.enablePlayerChatStyle
+	local shouldStyle = false
+	if styleEnabled and addon.isFilterListEnabled then
+		shouldStyle = addon:searchFilterList(m.EVENT)
+	end
+	local fullStyle = styleEnabled and shouldStyle and not isSecret
+
+	if debugging then
+		addon.dbg("StylePlayerSection: enablePlayerChatStyle="..tostring(styleEnabled).." isSecret="..tostring(isSecret).." shouldStyle="..tostring(shouldStyle))
+	end
+
+	local playerInfo
+	if not isSecret and addon.getPlayerInfo then
+		playerInfo = addon.getPlayerInfo(m.player_guid, m.player_name_with_realm, playerName, m.server_name)
+	end
+
 	local playerClass = m.player_class
+	local coloredPlayerName = playerName
 
-	if not isSecret and (not playerClass or playerClass == "") and addon.getPlayerInfo then
-		local playerInfo = addon.getPlayerInfo(m.player_guid, m.player_name_with_realm, m.player_name, m.server_name)
-		if playerInfo and playerInfo.class then
+	if isSecret then
+		if not playerClass and m.player_guid and _G.GetPlayerInfoByGUID then
+			playerClass = select(2, _G.GetPlayerInfoByGUID(m.player_guid))
+		end
+		if playerClass and _G.C_ClassColor then
+			local classColor = _G.C_ClassColor.GetClassColor(playerClass)
+			if classColor then
+				coloredPlayerName = classColor:WrapTextInColorCode(coloredPlayerName)
+			end
+		end
+	else
+		if (not playerClass or playerClass == "") and playerInfo and playerInfo.class then
 			playerClass = playerInfo.class
 		end
-	elseif isSecret and m.player_guid and not playerClass then
-		playerClass = select(2, _G.GetPlayerInfoByGUID(m.player_guid))
-	end
 
-	-- Apply class color (non-secret path)
-	if not isSecret and playerClass and playerClass ~= "" then
-		local classColor = getClassColor(playerClass)
-		if classColor then
-			coloredPlayerName = wrapInColor(m.player_name, classColor.r, classColor.g, classColor.b)
+		local colorApplied = false
+		if fullStyle and addon.isSafeString(m.OUTPUT) then
+			-- prefer the color Blizzard used for the name, it respects class color settings
+			local escaped = string.gsub(playerName, "([%-%^%$%(%)%%%[%]%.%*%+%?])", "%%%1")
+			local output = m.OUTPUT
+			local colorMatch = string.match(output, "|c[fF][fF](%x%x%x%x%x%x)%["..escaped.."%]|r")
+				or string.match(output, "|c[fF][fF](%x%x%x%x%x%x)"..escaped.."|r")
+				or string.match(output, "|c[fF][fF](%x%x%x%x%x%x)%|"..escaped.."|h")
+			if colorMatch then
+				coloredPlayerName = "|cff"..colorMatch..playerName.."|r"
+				colorApplied = true
+			end
 		end
-	elseif isSecret and playerClass and _G.C_ClassColor then
-		local classColor = _G.C_ClassColor.GetClassColor(playerClass)
-		if classColor then
-			coloredPlayerName = classColor:WrapTextInColorCode(coloredPlayerName)
+
+		if not colorApplied then
+			local classColor = getClassColor(playerClass)
+			if classColor then
+				coloredPlayerName = wrapInColor(playerName, classColor.r, classColor.g, classColor.b)
+			end
 		end
 	end
 
-	-- Get player level
-	local coloredLevel = ""
-	if addon.getPlayerInfo then
-		local playerInfo = addon.getPlayerInfo(m.player_guid, m.player_name_with_realm, m.player_name, m.server_name)
-		coloredLevel = getColoredLevel(playerInfo)
-	end
-
-	-- Build display text
+	-- levels are part of the stylized names option. Newer clients return the level with
+	-- the guid lookup (secret during lockdown, then it can only be shown as is).
 	local displayText = coloredPlayerName
-	if coloredLevel ~= "" then
-		displayText = coloredLevel..":"..coloredPlayerName
+	if styleEnabled and shouldStyle then
+		local level = m.player_level
+		if addon.isSecretValue(level) then
+			-- no comparisons or colors possible, show it as is
+			displayText = level..":"..coloredPlayerName
+		else
+			if (type(level) ~= "number" or level <= 0) and playerInfo then
+				level = tonumber(playerInfo.level)
+			end
+			local coloredLevel = getColoredLevel(level)
+			if coloredLevel ~= "" then
+				displayText = coloredLevel..":"..coloredPlayerName
+			end
+		end
 	end
 	displayText = addTimeRunningIcon(m.player_guid, displayText, isSecret)
+	displayText = addon.API.ProcessSenderNameFilters(m.EVENT, displayText, m.ARGS)
 
-	-- Create player link
-	-- IMPORTANT: Ambiguate cannot be called on secret values during lockdown
+	-- Ambiguate cannot be called on secret values
 	local linkTarget = m.sender_name
-	if linkTarget and not isSecret and _G.Ambiguate then
+	if linkTarget and not isSecret and addon.isSafeString(linkTarget) and _G.Ambiguate then
 		linkTarget = _G.Ambiguate(linkTarget, "none")
 	end
 
 	local playerLink = createPlayerLink(m, linkTarget, displayText)
-
-	if not (_G.XCHT_DB and _G.XCHT_DB.enablePlayerChatStyle) or isSecret or not shouldStyle then
-		-- Basic styling path - just create clickable link with class color
-		if playerLink then
-			m.player_link = playerLink
-			m.styled_player_name = displayText
-		end
-		return
-	end
-
-	-- Full styling path - extract color from Blizzard output and apply
-	local extractedColorFromOutput = false
-	if m.OUTPUT and type(m.OUTPUT) == "string" then
-		local playerNamePattern = string.gsub(m.player_name, "([%-%^%$%(%)%%%[%]%.%*%+%?])", "%%%1")
-
-		for _, pattern in ipairs({
-			"|cff(%x%x%x%x%x%x)%["..playerNamePattern.."%]|r",
-			"|cff(%x%x%x%x%x%x)"..playerNamePattern.."|r",
-			"|cff(%x%x%x%x%x%x)%|"..playerNamePattern.."|h",
-		}) do
-			local colorMatch = string.match(m.OUTPUT, pattern)
-			if colorMatch then
-				coloredPlayerName = wrapInColor(m.player_name,
-					tonumber(string.sub(colorMatch, 1, 2), 16) / 255,
-					tonumber(string.sub(colorMatch, 3, 4), 16) / 255,
-					tonumber(string.sub(colorMatch, 5, 6), 16) / 255)
-				displayText = coloredLevel ~= "" and coloredLevel..":"..coloredPlayerName or coloredPlayerName
-				displayText = addTimeRunningIcon(m.player_guid, displayText, false)
-				extractedColorFromOutput = true
-				if addon and addon.dbg then
-					addon.dbg("StylePlayerSection: Extracted class color from Blizzard output")
-				end
-				break
-			end
-		end
-	end
-
-	-- Try getting class from player info if not found
-	if not extractedColorFromOutput then
-		local playerInfo = addon.getPlayerInfo and addon.getPlayerInfo(m.player_guid, m.player_name_with_realm, m.player_name, m.server_name)
-		if playerInfo and playerInfo.class then
-			local classColor = getClassColor(playerInfo.class)
-			if classColor then
-				coloredPlayerName = wrapInColor(m.player_name, classColor.r, classColor.g, classColor.b)
-				displayText = (coloredLevel ~= "" and coloredLevel..":"..coloredPlayerName) or coloredPlayerName
-				displayText = addTimeRunningIcon(m.player_guid, displayText, false)
-			end
-		end
-		if addon and addon.dbg then
-			addon.dbg("-->player list lookup: guid="..addon.dbgSafeValue(m.player_guid).." found="..tostring(playerInfo and "yes" or "no"))
-		end
-	end
-
-	-- Create final player link
-	playerLink = createPlayerLink(m, linkTarget, displayText)
 	if playerLink then
 		m.player_link = playerLink
 		m.styled_player_name = playerLink
-		if addon and addon.dbg then
-			addon.dbg("-->clickable player_link created: "..addon.dbgSafeValue(playerLink))
-		end
 	else
 		m.styled_player_name = "["..displayText.."]"
-		if addon and addon.dbg then
-			addon.dbg("-->stylized_player_name (non-clickable): "..addon.dbgSafeValue(m.styled_player_name))
-		end
 	end
 
-	-- Clear other player fields that are now part of styled_player_name
-	m.player_name = ""
-	m.server_name = ""
-	m.server_separator = ""
+	if debugging then
+		addon.dbg("StylePlayerSection: styled="..addon.dbgSafeValue(m.styled_player_name))
+	end
 end
 
 -- ============================================================================
--- NOTICE FILTER CHECKING
+-- CHANNEL ENTER/LEAVE NOTICES
 -- ============================================================================
 
-local function checkNoticeFilter(_, event, message)
-	if not addon or not _G.XCHT_DB or not _G.XCHT_DB.disableChatEnterLeaveNotice then
-		return false
-	end
+local NOTICE_EVENTS = {
+	"CHAT_MSG_CHANNEL_NOTICE",
+	"CHAT_MSG_CHANNEL_JOIN",
+	"CHAT_MSG_CHANNEL_LEAVE",
+}
 
-	if event == "CHAT_MSG_CHANNEL_NOTICE" or event == "CHAT_MSG_CHANNEL_JOIN" or event == "CHAT_MSG_CHANNEL_LEAVE" then
-		return true
-	end
-
-	if event == "CHAT_MSG_SYSTEM" and type(message) == "string" and not (addon.isSecretValue and addon.isSecretValue(message)) then
-		if string.find(message, "|Hplayer:", 1, true) and (string.find(message, "has joined", 1, true) or string.find(message, "has left", 1, true)) then
-			return true
-		end
-	end
-
-	return false
+local function checkNoticeFilter()
+	return (_G.XCHT_DB and _G.XCHT_DB.disableChatEnterLeaveNotice) and true or false
 end
 
+-- The filter is always registered and reads the setting on every call, so toggling the option needs no reload
 local function setDisableChatEnterLeaveNotice()
-	if not addon or addon._noticeFilterRegistered then return end
+	if addon._noticeFilterRegistered then return end
 
-	if _G.ChatFrame_AddMessageEventFilter then
-		_G.ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL_NOTICE", addon.checkNoticeFilter)
-		_G.ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL_JOIN", addon.checkNoticeFilter)
-		_G.ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL_LEAVE", addon.checkNoticeFilter)
-		_G.ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", addon.checkNoticeFilter)
+	for i = 1, #NOTICE_EVENTS do
+		addon.API.AddMessageEventFilter(NOTICE_EVENTS[i], checkNoticeFilter)
 	end
-
 	addon._noticeFilterRegistered = true
 end
 
@@ -382,6 +340,7 @@ end
 -- ============================================================================
 
 addon.StylePlayerSection = StylePlayerSection
+addon.createPlayerLink = createPlayerLink
 addon.checkNoticeFilter = checkNoticeFilter
 addon.setDisableChatEnterLeaveNotice = setDisableChatEnterLeaveNotice
 addon.RGBAToHex = RGBAToHex

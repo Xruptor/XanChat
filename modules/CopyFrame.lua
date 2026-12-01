@@ -76,101 +76,86 @@ end
 -- GET CHAT TEXT FOR COPYING
 -- ============================================================================
 
-local function RGBToColorCode(r, g, b)
-	return string.format("|cff%02x%02x%02x", r * 255, g * 255, b * 255)
-end
+-- there is a hard limit of text that can be highlighted in an editbox, and large amounts
+-- of text make the frame lag when it opens, so the chat is shown in pages
+local MAXLINES = 150
 
 local function getChatText(copyFrame, chatIndex, pageNum)
-	copyFrame.MLEditBox:SetText("") -- clear it first in case there were previous messages
+	copyFrame.MLEditBox:SetText("")
 	copyFrame.currChatIndex = chatIndex
 
 	local chatFrame = _G["ChatFrame"..chatIndex]
 	if not chatFrame then return end
 
-	-- the editbox of the multiline editbox (The parent of the multiline object)
 	local parentEditBox = copyFrame.MLEditBox.editBox
-
-	-- there is a hard limit of text that can be highlighted in an editbox to 500 lines.
-	local MAXLINES = 150 -- 150 don't use large numbers or it will cause LAG when frame opens.  EditBox was not made for large amounts of text
 	local msgCount = chatFrame:GetNumMessages()
-	local startPos = 0
-	local endPos = 0
-	local lineText
 
-	-- lets create the pages
+	-- page start positions, oldest first. Pages are counted back from the newest
+	-- line so the last page (shown first) is always a full page.
 	local pages = {}
-	for i = 1, msgCount, MAXLINES do
-		pages[#pages + 1] = i
+	if msgCount > 0 then
+		local start = msgCount - MAXLINES + 1
+		while start > 1 do
+			table.insert(pages, 1, start)
+			start = start - MAXLINES
+		end
+		table.insert(pages, 1, 1)
 	end
 
-	-- check for custom buffer limit by the user, ignore if it's set to zero
-	if _G.XCHT_DB and _G.XCHT_DB.pageBufferLimit > 0 and #pages > _G.XCHT_DB.pageBufferLimit then
-		local counter = 0
-		local tmpPages = {}
-		for i = #pages, 1, -1 do
-			counter = counter + 1
-			if counter <= _G.XCHT_DB.pageBufferLimit then
-				tmpPages[#tmpPages + 1] = pages[i]
-			else
-				break
-			end
+	-- only keep the most recent pages if the user set a limit
+	local limit = _G.XCHT_DB and tonumber(_G.XCHT_DB.pageBufferLimit) or 0
+	if limit > 0 and #pages > limit then
+		local recent = {}
+		for i = #pages - limit + 1, #pages do
+			recent[#recent + 1] = pages[i]
 		end
-		pages = tmpPages
+		pages = recent
 	end
 
-	-- load past page if we don't have a pageNum
-	if not pageNum and startPos < 1 then
-		if msgCount > MAXLINES then
-			startPos = msgCount - MAXLINES
-			endPos = startPos + MAXLINES
-		else
-			startPos = 1
-			endPos = msgCount
-		end
-	-- otherwise load the page number
-	elseif pageNum and pages[pageNum] then
-		if pages[pageNum] == 1 then
-			-- first page
-			startPos = 1
-			endPos = MAXLINES
-		else
-			startPos = pages[pageNum]
-			endPos = pages[pageNum] + MAXLINES
-		end
-	else
+	if #pages == 0 then
+		copyFrame.pages = pages
+		copyFrame.currentPage = 1
+		copyFrame.pageNumText:SetText((addon.L and addon.L.Page or "Page").." 1")
+		copyFrame:Show()
+		return
+	end
+
+	pageNum = pageNum or #pages
+	local startPos = pages[pageNum]
+	if not startPos then
 		print("XanChat: "..(addon.L and addon.L.CopyChatError or "Copy Chat Error"))
 		return
 	end
 
-	-- adjust the endPos if it's greater than the total messages we have
-	if endPos > msgCount then endPos = msgCount end
+	-- a page ends where the next one starts
+	local nextStart
+	for i = 1, #pages do
+		if pages[i] == startPos then
+			nextStart = pages[i + 1]
+			break
+		end
+	end
+	local endPos = nextStart and (nextStart - 1) or msgCount
+	local lines = {}
 
 	for i = startPos, endPos do
 		local chatMsg = chatFrame:GetMessageInfo(i)
 		if not chatMsg then break end
 
-		--check for secret values strings
-		chatMsg = (addon.safestr_bool(chatMsg) and addon.L.ProtectedSecretValue) or chatMsg
-
-		if (i == startPos) then
-			lineText = unescape(chatMsg).."|r"
-		else
-			lineText = "\n"..unescape(chatMsg).."|r"
+		if addon.safestr_bool(chatMsg) then
+			chatMsg = addon.L.ProtectedSecretValue or "<secret>"
 		end
 
-		parentEditBox:Insert(lineText)
+		lines[#lines + 1] = unescape(chatMsg).."|r"
 	end
 
-	if pageNum then
-		copyFrame.currentPage = pageNum
-	else
-		copyFrame.currentPage = #pages
-	end
+	parentEditBox:Insert(table.concat(lines, "\n"))
 
+	copyFrame.currentPage = pageNum
 	copyFrame.pages = pages
-	copyFrame.pageNumText:SetText((addon.L and addon.L.Page or "Page").." "..copyFrame.currentPage)
+	copyFrame.pageNumText:SetText((addon.L and addon.L.Page or "Page").." "..pageNum)
 
-	copyFrame.handleCursorChange = true -- just in case
+	copyFrame.handleCursorChange = true
 	copyFrame:Show()
 end
 
@@ -429,9 +414,9 @@ local function createCopyChatButton(chatIndex, chatFrame)
 	button:SetParent(chatFrame)
 	button:SetWidth(18)
 	button:SetHeight(18)
-	button:SetNormalTexture("Interface\\AddOns\\xanChat\\media\\copy")
-	button:SetHighlightTexture("Interface\\AddOns\\xanChat\\media\\copyhighlight")
-	button:SetPushedTexture("Interface\\AddOns\\xanChat\\media\\copy")
+	button:SetNormalTexture("Interface\\AddOns\\"..ADDON_NAME.."\\media\\copy")
+	button:SetHighlightTexture("Interface\\AddOns\\"..ADDON_NAME.."\\media\\copyhighlight")
+	button:SetPushedTexture("Interface\\AddOns\\"..ADDON_NAME.."\\media\\copy")
 	button:SetFrameLevel(7)
 	button:SetScript("OnClick", function()
 		local copyFrame = createCopyFrame()

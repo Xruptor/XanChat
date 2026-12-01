@@ -1,10 +1,5 @@
 --[[
 	URLDetection.lua - URL detection and linking for XanChat
-	Improvements:
-	- Simplified URL pattern registration
-	- Improved hook management with better cleanup
-	- Consolidated error handling
-	- Better early returns
 ]]
 
 local ADDON_NAME, private = ...
@@ -18,46 +13,47 @@ addon.L = (private and private.L) or addon.L or {}
 -- ============================================================================
 
 local function buildUrlLink(url)
-	return " |cff99FF33|Hurl:"..url.."|h["..url.."]|h|r "
+	return "|cff99FF33|Hurl:"..url.."|h["..url.."]|h|r"
 end
 
+-- the trailing space is captured so it can be put back after the link
 local URL_PATTERNS = {
 	{
-		pattern = "(%a+)://(%S+)%s?",
-		matchfunc = function(scheme, remainder)
-			return addon.RegisterMatch(buildUrlLink(scheme.."://"..remainder), "FRAME")
+		pattern = "(%a+)://(%S+)(%s?)",
+		matchfunc = function(scheme, remainder, space)
+			return addon.RegisterMatch(buildUrlLink(scheme.."://"..remainder), "FRAME")..space
 		end,
 		priority = 50,
 		type = "FRAME",
 	},
 	{
-		pattern = "www%.([_A-Za-z0-9-]+)%.(%S+)%s?",
-		matchfunc = function(domain, tail)
-			return addon.RegisterMatch(buildUrlLink("www."..domain.."."..tail), "FRAME")
+		pattern = "www%.([_A-Za-z0-9-]+)%.(%S+)(%s?)",
+		matchfunc = function(domain, tail, space)
+			return addon.RegisterMatch(buildUrlLink("www."..domain.."."..tail), "FRAME")..space
 		end,
 		priority = 50,
 		type = "FRAME",
 	},
 	{
-		pattern = "([_A-Za-z0-9-%.]+)@([_A-Za-z0-9-]+)(%.+)([_A-Za-z0-9-%.]+)%s?",
-		matchfunc = function(user, domain, dots, tld)
-			return addon.RegisterMatch(buildUrlLink(user.."@"..domain..dots..tld), "FRAME")
+		pattern = "([_A-Za-z0-9-%.]+)@([_A-Za-z0-9-]+)(%.+)([_A-Za-z0-9-%.]+)(%s?)",
+		matchfunc = function(user, domain, dots, tld, space)
+			return addon.RegisterMatch(buildUrlLink(user.."@"..domain..dots..tld), "FRAME")..space
 		end,
 		priority = 50,
 		type = "FRAME",
 	},
 	{
-		pattern = "(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?):(%d%d?%d?%d?%d?)%s?",
-		matchfunc = function(a, b, c, d, port)
-			return addon.RegisterMatch(buildUrlLink(a.."."..b.."."..c.."."..d..":"..port), "FRAME")
+		pattern = "(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?):(%d%d?%d?%d?%d?)(%s?)",
+		matchfunc = function(a, b, c, d, port, space)
+			return addon.RegisterMatch(buildUrlLink(a.."."..b.."."..c.."."..d..":"..port), "FRAME")..space
 		end,
 		priority = 50,
 		type = "FRAME",
 	},
 	{
-		pattern = "(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%s?",
-		matchfunc = function(a, b, c, d)
-			return addon.RegisterMatch(buildUrlLink(a.."."..b.."."..c.."."..d), "FRAME")
+		pattern = "(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)(%s?)",
+		matchfunc = function(a, b, c, d, space)
+			return addon.RegisterMatch(buildUrlLink(a.."."..b.."."..c.."."..d), "FRAME")..space
 		end,
 		priority = 50,
 		type = "FRAME",
@@ -66,8 +62,6 @@ local URL_PATTERNS = {
 
 local function registerUrlPatterns()
 	if not addon or addon._urlPatternsRegistered then return end
-
-	if addon.dbg then addon.dbg("registerUrlPatterns: registering "..#URL_PATTERNS.." URL patterns") end
 
 	for _, pattern in ipairs(URL_PATTERNS) do
 		addon.RegisterPattern(pattern, "xanChat-URL")
@@ -88,7 +82,7 @@ local function installUrlCopyHook()
 	end
 
 	-- Create or get the static popup dialog
-	_G.StaticPopupDialogs["LINKME"] = _G.StaticPopupDialogs["LINKME"] or {
+	_G.StaticPopupDialogs["XANCHAT_LINKME"] = _G.StaticPopupDialogs["XANCHAT_LINKME"] or {
 		text = addon.L and addon.L.URLCopy or "Copy URL",
 		button2 = _G.CANCEL,
 		hasEditBox = true,
@@ -105,19 +99,23 @@ local function installUrlCopyHook()
 	local originalSetHyperlink = addon._origItemRefTooltipSetHyperlink
 
 	_G.ItemRefTooltip.SetHyperlink = function(self, link, ...)
-		if type(link) == "string" and string.sub(link, 1, 3) == "url" then
+		if type(link) == "string" and string.sub(link, 1, 4) == "url:" then
 			local url = string.sub(link, 5)
-			local dialog = _G.StaticPopup_Show("LINKME")
+			local dialog = _G.StaticPopup_Show("XANCHAT_LINKME")
 			if dialog then
-				local editbox = _G[dialog:GetName().."EditBox"]
+				local dialogName = dialog:GetName()
+				local editbox = (dialog.GetEditBox and dialog:GetEditBox()) or dialog.editBox or (dialogName and _G[dialogName.."EditBox"])
 				if editbox then
 					editbox:SetText(url)
 					editbox:SetFocus()
 					editbox:HighlightText()
-					local button = _G[dialog:GetName().."Button2"]
-					if button then
-						button:ClearAllPoints()
-						button:SetPoint("CENTER", editbox, "CENTER", 0, -30)
+					-- older popups have no layout system, put the cancel button under the edit box
+					if not dialog.GetButton and dialogName then
+						local button = _G[dialogName.."Button2"]
+						if button then
+							button:ClearAllPoints()
+							button:SetPoint("CENTER", editbox, "CENTER", 0, -30)
+						end
 					end
 				end
 			end

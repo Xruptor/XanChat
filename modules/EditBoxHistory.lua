@@ -1,10 +1,5 @@
 --[[
-	EditBoxHistory.lua - Command history management for XanChat
-	Refactored for:
-	- Simplified arrow key navigation with cleaner logic
-	- Consolidated redundant nil checks
-	- Better early returns
-	- Improved history limit handling
+	EditBoxHistory.lua - Saved chat edit box history for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -13,90 +8,129 @@ local addon = _G[ADDON_NAME]
 addon.private = private or addon.private
 addon.L = (private and private.L) or addon.L or {}
 
--- ============================================================================
--- EDIT BOX HISTORY MANAGEMENT
--- ============================================================================
-
 local MAX_HISTORY_LINES = 40
 
--- Handle arrow key navigation through history
+-- protected commands are never stored, putting them back in the edit box is not ours to do
+local COMMAND_BLACKLIST = {
+	["/tm"] = true,
+	["/targetmarker"] = true,
+}
+
+local function isProtectedLine(text)
+	local command = string.match(text, "^%s*(/[^%s]+)")
+	if not command then return false end
+	command = string.lower(command)
+	if COMMAND_BLACKLIST[command] then return true end
+	if _G.IsSecureCmd then
+		local ok, secure = pcall(_G.IsSecureCmd, command)
+		if ok and secure then return true end
+	end
+	return false
+end
+
+local function getHistory(editBox)
+	local db = addon.HistoryDB
+	local name = editBox and editBox:GetName()
+	if not db or not name then return nil end
+
+	local lines = db[name]
+	if not lines then
+		lines = {}
+		db[name] = lines
+	end
+	return lines
+end
+
+-- Up/Down walk through the saved lines, wrapping around at both ends
 local function onArrowPressed(editBox, key)
-	if not editBox.historyLines or #editBox.historyLines == 0 then
+	local lines = editBox.historyLines
+	if not lines or #lines == 0 then
 		return
 	end
 
+	-- leave the edit box alone while chat is in messaging lockdown
+	local C_ChatInfo = _G.C_ChatInfo
+	if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
+		return
+	end
+
+	local index = editBox.historyIndex or 0
 	if key == "DOWN" then
-		editBox.historyIndex = editBox.historyIndex + 1
-		if editBox.historyIndex > #editBox.historyLines then
-			editBox.historyIndex = 1
+		index = index + 1
+		if index > #lines then
+			index = 1
 		end
 	elseif key == "UP" then
-		editBox.historyIndex = editBox.historyIndex - 1
-		if editBox.historyIndex < 1 then
-			editBox.historyIndex = #editBox.historyLines
+		index = index - 1
+		if index < 1 then
+			index = #lines
 		end
 	else
 		return
 	end
 
-	editBox:SetText(editBox.historyLines[editBox.historyIndex])
+	editBox.historyIndex = index
+	editBox:SetText(lines[index])
 end
 
--- Build command text from chat type and editbox attributes
-local function buildCommandText(editBox)
-	local text = ""
-	local chatType = editBox:GetAttribute("chatType")
-	local header = chatType and _G["SLASH_"..chatType.."1"]
+-- Called after the edit box stores a sent line. Blizzard passes the complete line,
+-- including the /channel or /w name prefix and slash commands as typed.
+local function addEditBoxHistoryLine(editBox, text)
+	if type(text) ~= "string" or not addon.isSafeString(text) or text == "" then return end
+	if isProtectedLine(text) then return end
 
-	if header then
-		text = header
+	local lines = getHistory(editBox)
+	if not lines then return end
+
+	-- don't stack the same line over and over
+	if lines[#lines] ~= text then
+		lines[#lines + 1] = text
+		while #lines > MAX_HISTORY_LINES do
+			table.remove(lines, 1)
+		end
 	end
 
-	if chatType == "WHISPER" then
-		text = text.." "..editBox:GetAttribute("tellTarget")
-	elseif chatType == "CHANNEL" then
-		text = "/"..editBox:GetAttribute("channelTarget")
-	end
-
-	return text
+	editBox.historyLines = lines
+	editBox.historyIndex = 0
 end
 
--- Add a new line to the editbox history
-local function addEditBoxHistoryLine(editBox)
-	if not _G.HistoryDB then return end
-
-	local editBoxText = editBox:GetText()
-	if not editBoxText or editBoxText == "" then return end
-
-	local commandPrefix = buildCommandText(editBox)
-	local fullText = commandPrefix ~= "" and (commandPrefix.." "..editBoxText) or editBoxText
-
-	local name = editBox:GetName()
-	_G.HistoryDB[name] = _G.HistoryDB[name] or {}
-	table.insert(_G.HistoryDB[name], fullText)
-
-	-- Enforce history limit
-	if #_G.HistoryDB[name] > MAX_HISTORY_LINES then
-		table.remove(_G.HistoryDB[name], 1)
-	end
-end
-
--- Clear the editbox history
 local function clearEditBoxHistory(editBox)
-	if not _G.HistoryDB then return end
-
-	local name = editBox:GetName()
-	if _G.wipe and _G.HistoryDB[name] then
-		_G.wipe(_G.HistoryDB[name])
-	else
-		_G.HistoryDB[name] = {}
+	local lines = getHistory(editBox)
+	if lines then
+		wipe(lines)
 	end
+	editBox.historyIndex = 0
 end
 
--- ============================================================================
--- EXPORT FUNCTIONS TO ADDON
--- ============================================================================
+local function setupEditBoxHistory(editBox)
+	if not editBox or editBox.xanChatHistoryHooked then return end
+
+	local lines = getHistory(editBox)
+	if not lines then return end
+
+	-- drop protected commands saved by older versions
+	for i = #lines, 1, -1 do
+		if type(lines[i]) ~= "string" or isProtectedLine(lines[i]) then
+			table.remove(lines, i)
+		end
+	end
+
+	editBox.historyLines = lines
+	editBox.historyIndex = 0
+
+	editBox:HookScript("OnShow", function(self)
+		-- start from the most recent line again every time the edit box opens
+		self.historyIndex = 0
+	end)
+	editBox:HookScript("OnArrowPressed", onArrowPressed)
+
+	hooksecurefunc(editBox, "AddHistoryLine", addEditBoxHistoryLine)
+	hooksecurefunc(editBox, "ClearHistory", clearEditBoxHistory)
+
+	editBox.xanChatHistoryHooked = true
+end
 
 addon.OnArrowPressed = onArrowPressed
 addon.AddEditBoxHistoryLine = addEditBoxHistoryLine
 addon.ClearEditBoxHistory = clearEditBoxHistory
+addon.SetupEditBoxHistory = setupEditBoxHistory

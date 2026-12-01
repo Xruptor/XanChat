@@ -1,11 +1,12 @@
 --[[
-	ChatFormatting.lua - Direct chat text construction system for XanChat
-	Improvements:
-	- Simplified getSafeValue with early returns
-	- Consolidated string concatenation with table.concat
-	- Improved resetSectionBuffer with direct wipe
-	- More efficient FormatChatMessage flow
-	- Removed redundant nil checks
+	ChatFormatting.lua - Builds the final chat line for XanChat
+
+	Player chat lines are put together the same way the default UI does it:
+	[timestamp][channel] format(CHAT_<TYPE>_GET, flag..player) [language] [mobile] message
+	so "says:", "whispers:", "To" and the short name templates all come from the same strings.
+
+	Do not call FormatChatMessage() for secret payloads. Secret messages use the
+	lockdown path in XanChat.lua, which only concatenates.
 ]]
 
 local ADDON_NAME, private = ...
@@ -14,163 +15,133 @@ local addon = _G[ADDON_NAME]
 addon.private = private or addon.private
 addon.L = (private and private.L) or addon.L or {}
 
--- IMPORTANT SECURITY NOTES:
--- 1. This module handles chat message formatting and construction
--- 2. Secret values are protected WoW values that cannot be modified with gsub()
--- 3. DO NOT call FormatChatMessage() for secret value payloads
--- 4. Secret value messages use the direct safe path in XanChat.lua instead
-
-if addon and addon.dbg then
-	addon.dbg("chat_composition_system_init")
-end
-
 -- All possible data keys that can be populated from a chat event
 local CHAT_DATA_KEYS = {
-	"prefix_text", "type_prefix", "channel_link", "channel_number", "channel_name", "zone_name",
+	"prefix_text", "type_prefix", "type_format", "channel_link", "channel_number", "channel_name", "channel_full_name", "zone_name",
 	"player_flag", "timerunner", "player_link", "player_guid", "player_name", "player_name_with_realm", "player_class", "non_player_name", "server_name", "server_separator",
 	"type_postfix", "language", "mobile_icon", "message_text", "postfix_text", "styled_player_name", "PRE", "POST"
 }
 
--- Buffers for composition
 local sectionOriginal = {}
 local sectionWorking = { ORG = sectionOriginal }
 
--- Helper to safely trim strings and handle secret values
-local function getSafeValue(field, m)
+local function getSafeValue(m, field)
 	local value = m and m[field]
-	if not value then return "" end
-	if addon.isSecretValue(value) then return "" end
-	if not addon.canAccessValue(value) then return "" end
-	if type(value) ~= "string" then return "" end
-
-	return string.match(value, "^%s*(.-)%s*$") or ""
+	if type(value) ~= "string" or not addon.isSafeString(value) then return "" end
+	return value
 end
 
--- Reset section buffer to empty state
 local function resetSectionBuffer(buffer)
-	if addon and addon.dbg then
-		addon.dbg("resetSectionBuffer: clearing buffer")
-	end
 	wipe(buffer)
 	for i = 1, #CHAT_DATA_KEYS do
 		buffer[CHAT_DATA_KEYS[i]] = ""
 	end
 end
 
--- Prepare working sections by copying from original
 local function prepareWorkingSections()
-	if addon and addon.dbg then
-		addon.dbg("prepareWorkingSections: copying sectionOriginal to sectionWorking")
-	end
+	wipe(sectionWorking)
 	for k, v in pairs(sectionOriginal) do
 		sectionWorking[k] = v
 	end
+	sectionWorking.ORG = sectionOriginal
 	return sectionWorking
 end
 
--- Do not call this for secret values (string modifications like gsub don't work with secret values)
-local function FormatChatMessage(message)
-	if addon and addon.dbg then
-		addon.dbg("FormatChatMessage: building chat text with direct construction")
-	end
+-- ============================================================================
+-- PLAYER LINE PIECES
+-- ============================================================================
 
-	if message ~= nil and message ~= false then
-		sectionWorking = message
-	end
-	local m = sectionWorking
+local function getPlayerDisplay(m)
+	local styled = getSafeValue(m, "styled_player_name")
+	if styled ~= "" then return styled end
 
-	-- Build all parts with table for efficiency
-	local parts = {}
-	local channelNum = getSafeValue("channel_number", m)
-	local channelName = getSafeValue("channel_name", m)
-	local typePrefix = getSafeValue("type_prefix", m)
+	local link = getSafeValue(m, "player_link")
+	if link ~= "" then return link end
 
-	-- Channel prefix
-	if channelNum ~= "" and channelName ~= "" then
-		local useShortNames = _G.XCHT_DB and _G.XCHT_DB.shortNames
-		parts[#parts + 1] = "|Hchannel:"..channelNum.."|h["..channelNum..(useShortNames and "] ["..channelName or ". "..channelName).."]|h"
-	end
-	if typePrefix ~= "" then
-		parts[#parts + 1] = typePrefix
-	end
-
-	-- Player section
-	local playerFlag = getSafeValue("player_flag", m)
-	local styledPlayer = getSafeValue("styled_player_name", m)
-	local playerLink = getSafeValue("player_link", m)
-	local playerName = getSafeValue("player_name", m)
-	local serverName = getSafeValue("server_name", m)
-	local serverSep = getSafeValue("server_separator", m)
-
-	if playerFlag ~= "" then
-		parts[#parts + 1] = playerFlag
-	end
-	if styledPlayer ~= "" then
-		parts[#parts + 1] = styledPlayer
-	elseif playerLink ~= "" then
-		parts[#parts + 1] = playerLink
-	elseif playerName ~= "" then
+	local playerName = getSafeValue(m, "player_name")
+	if playerName ~= "" then
+		local serverName = getSafeValue(m, "server_name")
 		if serverName ~= "" then
-			parts[#parts + 1] = playerName..serverSep..serverName
-		else
-			parts[#parts + 1] = playerName
+			return playerName..getSafeValue(m, "server_separator")..serverName
+		end
+		return playerName
+	end
+	return ""
+end
+
+-- "[Name] says: " / "|Hchannel:guild|h[G]|h [Name]: " etc.
+local function buildTypeHeader(m, playerDisplay)
+	local fmt = getSafeValue(m, "type_format")
+	local nameText = getSafeValue(m, "player_flag")..playerDisplay
+
+	if fmt ~= "" then
+		local ok, header = pcall(string.format, fmt, nameText, nameText)
+		if ok and header then
+			return header
 		end
 	end
 
-	-- Postfix section
-	local language = getSafeValue("language", m)
-	local mobileIcon = getSafeValue("mobile_icon", m)
-	local messageText = getSafeValue("message_text", m)
+	if nameText ~= "" then
+		return nameText..": "
+	end
+	return ""
+end
 
+-- Everything that goes in front of the message text for a player line
+local function BuildMessagePrefix(m)
+	if m == nil or m == false then
+		m = sectionWorking
+	end
+
+	local parts = {
+		addon.API.GetTimestamp(),
+		addon.buildChannelPrefix and addon.buildChannelPrefix(m) or "",
+		buildTypeHeader(m, getPlayerDisplay(m)),
+	}
+
+	local language = getSafeValue(m, "language")
 	if language ~= "" then
-		parts[#parts + 1] = "["..language.."]"
-	end
-	if mobileIcon ~= "" then
-		parts[#parts + 1] = mobileIcon
+		parts[#parts + 1] = "["..language.."] "
 	end
 
-	-- Check if message text contains a format placeholder (e.g., %s, %d)
-	-- This is common in Blizzard system messages like achievements
-	-- ONLY apply to system events, not user chat channels
-	local chatType = m.chat_type or m.CHATTYPE or ""
-	local isSystemEvent = addon.isSystemOnlyEvent and addon.isSystemOnlyEvent(chatType)
+	parts[#parts + 1] = getSafeValue(m, "mobile_icon")
 
-	local hasFormatPlaceholder = false
-	if isSystemEvent and addon.SafeMatch then
-		-- Check for common format placeholders (avoid matching escaped %% or color codes |c)
-		hasFormatPlaceholder = addon.SafeMatch(messageText, "^(.-)[%%][1-9dsfgx]") ~= nil
+	return table.concat(parts)
+end
+
+-- ============================================================================
+-- FORMAT
+-- ============================================================================
+
+local function replaceFirstPlaceholder(text, replacement)
+	local ok, result = pcall(string.format, text, replacement)
+	if ok and result then
+		return result
+	end
+	return (addon.SafeGSub(text, "%%[1-9]?%$?[sd]", (string.gsub(replacement, "%%", "%%%%")), 1))
+end
+
+local function FormatChatMessage(m)
+	if m == nil or m == false then
+		m = sectionWorking
 	end
 
-	-- Add message text with colon separator if we have player info
-	if messageText ~= "" then
-		if hasFormatPlaceholder and (styledPlayer ~= "" or playerLink ~= "" or playerName ~= "") then
-			-- Replace the format placeholder with the styled player name
-			-- Prefer styledPlayer (clickable link), fall back to playerLink or plain name
-			local nameForReplacement = styledPlayer ~= "" and styledPlayer or playerLink ~= "" and playerLink or playerName
-			local gsubFn = addon.SafeGSub or string.gsub
-			local formattedMessage = gsubFn(messageText, "([%%][1-9dsfgx])", nameForReplacement, 1)
-			parts[#parts + 1] = formattedMessage
-		elseif styledPlayer ~= "" or playerLink ~= "" or playerName ~= "" then
-			local lastIdx = #parts
-			if lastIdx > 0 then
-				parts[lastIdx] = parts[lastIdx]..": "..messageText
-			else
-				parts[#parts + 1] = messageText
-			end
-		else
-			parts[#parts + 1] = messageText
-		end
+	local messageText = getSafeValue(m, "message_text")
+	local kind = m.FORMAT_KIND
+
+	if kind == "ARG1" then
+		return messageText
+	elseif kind == "ACHIEVEMENT" then
+		local playerDisplay = getPlayerDisplay(m)
+		if playerDisplay == "" then return messageText end
+		return replaceFirstPlaceholder(messageText, playerDisplay)
+	elseif kind == "GUILD_ITEM_LOOTED" then
+		local playerDisplay = getPlayerDisplay(m)
+		if playerDisplay == "" then return messageText end
+		return (string.gsub(messageText, "%$s", (string.gsub(playerDisplay, "%%", "%%%%"))))
 	end
 
-	-- Combine all parts with proper spacing
-	local result = string.gsub(table.concat(parts, " "), "%s+", " ")
-
-	if addon and addon.isSafeString and addon.isSafeString(result) then
-		if addon and addon.dbg then
-			addon.dbg("FormatChatMessage: result length="..tostring(addon.dbgSafeLength and addon.dbgSafeLength(result) or 0))
-		end
-	end
-	return result
+	return BuildMessagePrefix(m)..messageText
 end
 
 -- ============================================================================
@@ -178,6 +149,7 @@ end
 -- ============================================================================
 
 addon.FormatChatMessage = FormatChatMessage
+addon.BuildMessagePrefix = BuildMessagePrefix
 addon.CHAT_DATA_KEYS = CHAT_DATA_KEYS
 addon.resetSectionBuffer = resetSectionBuffer
 addon.prepareWorkingSections = prepareWorkingSections

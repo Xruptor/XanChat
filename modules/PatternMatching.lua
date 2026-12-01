@@ -1,11 +1,8 @@
 --[[
 	PatternMatching.lua - Pattern matching system for XanChat
-	Improvements:
-	- Simplified UUID generation with inline function
-	- Improved token management with single source of truth
-	- Better pattern registry with lazy sorting
-	- Reduced redundant type checks
-	- More efficient match/replace cycle
+
+	Matched text is swapped for a token before the message is rebuilt and swapped
+	back afterwards, so other processing never touches the matched text.
 ]]
 
 local ADDON_NAME, private = ...
@@ -21,20 +18,15 @@ addon.L = (private and private.L) or addon.L or {}
 local PatternRegistry = { patterns = {}, sortedList = {}, sorted = true }
 local tokenCount = 0
 local MatchTable = {}
+local nextPatternID = 0
 
--- UUID generator - simple and efficient
-local function generateUUID()
-	return string.gsub('xyxxxxyx', '[xy]', function(c)
-		return string.format('%x', c == 'x' and math.random(0, 0xf) or math.random(8, 0xb))
-	end)
+local function sortByPriority(a, b)
+	return (a.priority or 50) < (b.priority or 50)
 end
 
--- Register a pattern with the pattern matching engine
 local function RegisterPattern(pattern, owner)
-	local idx
-	repeat
-		idx = generateUUID()
-	until not PatternRegistry.patterns[idx]
+	nextPatternID = nextPatternID + 1
+	local idx = "xcp"..nextPatternID
 
 	PatternRegistry.patterns[idx] = pattern
 	table.insert(PatternRegistry.sortedList, pattern)
@@ -43,14 +35,10 @@ local function RegisterPattern(pattern, owner)
 	pattern.owner = owner
 	pattern.idx = idx
 
-	if addon.dbg then addon.dbg("RegisterPattern: idx="..tostring(idx).." priority="..tostring(pattern.priority)) end
 	return idx
 end
 
--- Unregister all patterns for a specific owner
 local function UnregisterAllPatterns(owner)
-	if addon.dbg then addon.dbg("UnregisterAllPatterns: owner="..tostring(owner)) end
-
 	for i = #PatternRegistry.sortedList, 1, -1 do
 		local pattern = PatternRegistry.sortedList[i]
 		if pattern and pattern.owner == owner then
@@ -60,91 +48,91 @@ local function UnregisterAllPatterns(owner)
 	end
 end
 
--- Register a match token for temporary storage
 local function RegisterMatch(text, ptype)
 	tokenCount = tokenCount + 1
 	local token = "@##"..tokenCount.."##@"
 
-	if addon.dbg then addon.dbg("RegisterMatch: token="..token.." text="..addon.dbgSafeValue(text)) end
-
-	local mt = MatchTable[ptype or "FRAME"]
+	ptype = ptype or "FRAME"
+	local mt = MatchTable[ptype]
 	if not mt then
-		MatchTable[ptype or "FRAME"] = {}
-		mt = MatchTable[ptype or "FRAME"]
+		mt = {}
+		MatchTable[ptype] = mt
 	end
 	mt[token] = text
 
 	return token
 end
 
--- Match patterns against text and replace with tokens
+-- the message being processed, handed to every matchfunc as the last argument
+local currentMessage
+local currentMatchFunc
+
+local function callMatchFunc(...)
+	local n = select("#", ...)
+	if n == 0 then
+		return currentMatchFunc(currentMessage)
+	elseif n == 1 then
+		return currentMatchFunc(..., currentMessage)
+	end
+	local parms = { ... }
+	parms[n + 1] = currentMessage
+	return currentMatchFunc(unpack(parms, 1, n + 1))
+end
+
 local function MatchPatterns(m, ptype)
 	local text = m.message_text or ""
 
-	-- Secret value guard - cannot pattern match secret values
-	if addon.isSecretValue(text) then
-		if addon.dbg then addon.dbg("MatchPatterns: secret value, returning") end
+	-- secret values cannot be pattern matched
+	if not addon.isSafeString(text) or text == "" then
 		return text
 	end
 
 	ptype = ptype or "FRAME"
 	tokenCount = 0
 
-	-- Sort patterns by priority only when needed
 	if not PatternRegistry.sorted then
-		table.sort(PatternRegistry.sortedList, function(a, b)
-			return (a.priority or 50) < (b.priority or 50)
-		end)
+		table.sort(PatternRegistry.sortedList, sortByPriority)
 		PatternRegistry.sorted = true
 	end
 
-	-- Match and replace patterns
-	for _, pattern in ipairs(PatternRegistry.sortedList) do
-		if text and ptype == (pattern.type or "FRAME") and type(pattern.pattern) == "string" and string.len(pattern.pattern) > 0 and pattern.matchfunc then
-			if addon.dbg then addon.dbg("MatchPatterns: checking pattern="..tostring(pattern.pattern)) end
-			text = string.gsub(text, pattern.pattern, function(...)
-				local parms = { ... }
-				table.insert(parms, m)
-				return pattern.matchfunc(unpack(parms))
-			end)
+	currentMessage = m
+	local list = PatternRegistry.sortedList
+	for i = 1, #list do
+		local pattern = list[i]
+		if ptype == (pattern.type or "FRAME") and type(pattern.pattern) == "string" and pattern.pattern ~= "" and pattern.matchfunc then
+			currentMatchFunc = pattern.matchfunc
+			text = string.gsub(text, pattern.pattern, callMatchFunc)
 		end
 	end
+	currentMessage = nil
+	currentMatchFunc = nil
 
-	if addon.dbg then addon.dbg("MatchPatterns: result="..addon.dbgSafeValue(text)) end
+	if addon.debugChat then addon.dbg("MatchPatterns: result="..addon.dbgSafeValue(text)) end
 	return text
 end
 
--- Replace tokens with their matched text
 local function ReplaceMatches(m, ptype)
 	local text = m.message_text or ""
 
-	-- Secret value guard
-	if addon.isSecretValue(text) then
-		if addon.dbg then addon.dbg("ReplaceMatches: secret value, returning") end
+	if not addon.isSafeString(text) then
 		return text
 	end
 
 	ptype = ptype or "FRAME"
 	local mt = MatchTable[ptype]
 
-	-- Substitute tokens back in reverse order (most recent first)
+	-- newest token first, a match can contain an older token
 	for i = tokenCount, 1, -1 do
-		local token = "@##"..tostring(i).."##@"
+		local token = "@##"..i.."##@"
 		local match = mt and mt[token]
 
 		if match then
-			local cleaned = string.gsub(match, "%%", "%%%%")
-			text = string.gsub(text, token, cleaned)
-		elseif addon.dbg then
-			addon.dbg("ReplaceMatches: token not found: "..token)
-		end
-
-		if mt then
+			text = string.gsub(text, token, (string.gsub(match, "%%", "%%%%")))
 			mt[token] = nil
 		end
 	end
+	tokenCount = 0
 
-	if addon.dbg then addon.dbg("ReplaceMatches: result="..addon.dbgSafeValue(text)) end
 	return text
 end
 

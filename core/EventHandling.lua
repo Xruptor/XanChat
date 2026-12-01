@@ -1,10 +1,5 @@
 --[[
-	EventHandling.lua - Core event handling for XanChat
-	Improvements:
-	- Consolidated callOriginalMessageHandler with secure variant
-	- Simplified shouldRunPatternPass logic
-	- Improved runFrameMessageFilters efficiency
-	- Better early returns throughout
+	EventHandling.lua - Calling into the original Blizzard chat handler for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -19,44 +14,43 @@ addon.L = (private and private.L) or addon.L or {}
 
 local EventProcessingType = {
 	Full = 1,          -- Apply all processing: patterns + sections + formatting
-	PatternsOnly = 2,   -- Apply only pattern matching on captured text
-	OutputOnly = 3       -- Use only captured Blizzard output, no xanChat processing
+	PatternsOnly = 2,  -- Apply only pattern matching on captured text
+	OutputOnly = 3,    -- Use only captured Blizzard output, no xanChat processing
 }
 
--- ============================================================================
--- EVENT HANDLING
--- ============================================================================
-
 local function EventIsProcessed(event)
-	-- Default to Full processing for all CHAT_MSG events
-	if event and string.sub(event, 1, 8) == "CHAT_MSG" then
+	if type(event) == "string" and string.sub(event, 1, 8) == "CHAT_MSG" then
 		return EventProcessingType.Full
 	end
 	return EventProcessingType.OutputOnly
 end
 
--- Unified original message handler caller with optional secure execution
-local function callOriginalMessageHandler(self, frame, event, ...)
-	local original
-	local isGlobalHook = self._chatEventHooked == "global"
+-- ============================================================================
+-- ORIGINAL HANDLER
+-- ============================================================================
 
-	if isGlobalHook then
-		original = self.hooks and self.hooks._G and self.hooks._G.ChatFrame_MessageEventHandler
-	elseif frame then
-		local frameName = frame.GetName and frame:GetName()
-		original = frameName and self._hooks and self._hooks[frameName]
+-- Global mode (older clients): AceHook stored ChatFrame_MessageEventHandler.
+-- Frame mode (current clients): the frame's own MessageEventHandler saved before we replaced it.
+local function getOriginalMessageHandler(self, frame)
+	if self._chatEventHooked == "global" then
+		-- AceHook keys object hooks by the object itself, so this is hooks[_G] and not hooks._G
+		local globalHooks = self.hooks and self.hooks[_G]
+		return globalHooks and globalHooks.ChatFrame_MessageEventHandler
 	end
 
+	local frameName = frame and frame.GetName and frame:GetName()
+	local original = frameName and self._hooks and self._hooks[frameName]
+	if not original and _G.ChatFrameMixin then
+		original = _G.ChatFrameMixin.MessageEventHandler
+	end
+	return original
+end
+
+local function callOriginalMessageHandler(self, frame, event, ...)
+	local original = getOriginalMessageHandler(self, frame)
 	if not original then
 		return nil
 	end
-
-	-- Check if we need secure execution
-	if self._useSecureCalls then
-		local secureCall = _G.securecallfunction or _G.securecall
-		return secureCall and secureCall(original, frame, event, ...) or original(frame, event, ...)
-	end
-
 	return original(frame, event, ...)
 end
 
@@ -65,21 +59,17 @@ local function shouldRunPatternPass(isSecretPayload, mode)
 end
 
 local function runFrameMessageFilters(frame, event, ...)
-	if string.sub(event or "", 1, 8) ~= "CHAT_MSG" then
+	if type(event) ~= "string" or string.sub(event, 1, 8) ~= "CHAT_MSG" then
 		return false, ...
 	end
-
-	if not (_G.ChatFrameUtil and _G.ChatFrameUtil.ProcessMessageEventFilters) then
-		return false, ...
-	end
-
-	return _G.ChatFrameUtil.ProcessMessageEventFilters(frame, event, ...)
+	return addon.API.ProcessMessageEventFilters(frame, event, ...)
 end
 
 -- ============================================================================
 -- EXPORT FUNCTIONS TO ADDON
 -- ============================================================================
 
+addon.getOriginalMessageHandler = getOriginalMessageHandler
 addon.callOriginalMessageHandler = callOriginalMessageHandler
 addon.shouldRunPatternPass = shouldRunPatternPass
 addon.runFrameMessageFilters = runFrameMessageFilters

@@ -1,11 +1,5 @@
 --[[
-	config.lua - UI configuration system for XanChat
-	Refactored for:
-	- Simplified checkbox/button binding logic
-	- Consolidated redundant nil checks
-	- Better early returns
-	- Improved slider handling
-	- More efficient config object tracking
+	config.lua - Options panels for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -21,7 +15,7 @@ local floor = math.floor
 
 -- Register static popup dialog for reload prompt
 _G.StaticPopupDialogs["XANCHAT_APPLYCHANGES"] = _G.StaticPopupDialogs["XANCHAT_APPLYCHANGES"] or {
-	text = L.ReloadRequired or "Some changes require reloading the UI to take effect.",
+	text = L.ApplyChanges or "Some changes require reloading the UI to take effect.",
 	button1 = _G.RELOADUI,
 	button2 = _G.CANCEL,
 	OnAccept = function()
@@ -129,53 +123,50 @@ local function createSlider(parentFrame, displayText, minVal, maxVal)
 end
 
 local colorPickerIndex = 0
-local function createColorPicker(parentFrame, dbObj, objName, displayText)
+local function createColorPicker(parentFrame, dbObj, objName, displayText, onChange)
 	colorPickerIndex = colorPickerIndex + 1
 
-	-- Color conversion helpers
-	local function ToRGBA(hex)
-		return tonumber('0x'..string.sub(hex, 3, 4), 10) / 255,
-			tonumber('0x'..string.sub(hex, 5, 6), 10) / 255,
-			tonumber('0x'..string.sub(hex, 7, 8), 10) / 255,
-			tonumber('0x'..string.sub(hex, 1, 2), 10) / 255
-	end
 	local function ToHex(r, g, b, a)
-		return string.format('%02X%02X%02X%02X', a * 255, r * 255, g * 255, b * 255)
+		return string.format('%02X%02X%02X%02X', (a or 1) * 255, r * 255, g * 255, b * 255)
 	end
 
-	local function Update(self, value)
-		local r, g, b, a
-		if type(value) == "table" then
-			if value.GetRGBA then
-				r, g, b, a = value:GetRGBA()
-			elseif value.GetRGB then
-				r, g, b = value:GetRGB()
-				a = 1
-			end
-		else
-			r, g, b, a = ToRGBA(value)
-		end
-
+	local function Update(self, hex)
+		local r, g, b, a = addon.HexToRGBA(hex)
 		self.Swatch:SetVertexColor(r, g, b, a)
-		dbObj[objName] = value
+		dbObj[objName] = hex
+		if onChange then onChange(hex) end
 	end
 
 	local Button = CreateFrame('Button', ADDON_NAME.."_config_colorpicker_"..colorPickerIndex, parentFrame, BackdropTemplateMixin and "BackdropTemplate")
 	Button:SetSize(25, 25)
 	Button:SetScript('OnClick', function(self)
-		local r, g, b, a = ToRGBA(dbObj[objName])
-		ColorPickerFrame:SetColorRGB(r or 1, g or 1, b or 1)
-		ColorPickerFrame.opacity = 1
-		ColorPickerFrame.hasOpacity = false
-		ColorPickerFrame.func = function()
-			local r, g, b = ColorPickerFrame:GetColorRGB()
+		local r, g, b = addon.HexToRGBA(dbObj[objName])
+		local picker = ColorPickerFrame
+
+		local function onColorChanged()
+			local nr, ng, nb = picker:GetColorRGB()
+			Update(self, ToHex(nr, ng, nb, 1))
+		end
+		local function onCancel()
 			Update(self, ToHex(r, g, b, 1))
 		end
-		ColorPickerFrame.opacityFunc = ColorPickerFrame.func
-		ColorPickerFrame.cancelFunc = function()
-			Update(self, ToHex(r, g, b, a))
+
+		if picker.SetupColorPickerAndShow then
+			picker:SetupColorPickerAndShow({
+				r = r, g = g, b = b,
+				hasOpacity = false,
+				swatchFunc = onColorChanged,
+				cancelFunc = onCancel,
+			})
+		else
+			-- older clients without SetupColorPickerAndShow
+			picker:SetColorRGB(r, g, b)
+			picker.hasOpacity = false
+			picker.opacity = 1
+			picker.func = onColorChanged
+			picker.cancelFunc = onCancel
+			ShowUIPanel(picker)
 		end
-		ShowUIPanel(ColorPickerFrame)
 	end)
 
 	local Swatch = Button:CreateTexture(nil, 'OVERLAY')
@@ -188,7 +179,8 @@ local function createColorPicker(parentFrame, dbObj, objName, displayText)
 	text:SetPoint("LEFT", Swatch, "RIGHT", 5, 0)
 	text:SetText(displayText)
 
-	Update(Button, dbObj[objName])
+	local r, g, b, a = addon.HexToRGBA(dbObj[objName])
+	Swatch:SetVertexColor(r, g, b, a)
 
 	return Button
 end
@@ -220,7 +212,8 @@ local function bindToggle(btn, key, opts)
 
 	btn.func = function()
 		XCHT_DB[key] = not XCHT_DB[key]
-		if opts.onToggle then opts.onToggle(not XCHT_DB[key], btn) end
+		btn:SetChecked(XCHT_DB[key])
+		if opts.onToggle then opts.onToggle(XCHT_DB[key], btn) end
 		if opts.messageOn or opts.messageOff then
 			DEFAULT_CHAT_FRAME:AddMessage(XCHT_DB[key] and opts.messageOn or opts.messageOff)
 		end
@@ -383,11 +376,26 @@ function configFrame:EnableConfig()
 		{ key = "addFontOutline", info = L.OutlineInfo, messageOn = L.OutlineOn, messageOff = L.OutlineOff, reload = true },
 		{ key = "addFontShadow", info = L.ShadowInfo, messageOn = L.ShadowOn, messageOff = L.ShadowOff, reload = true, adjustX = 45 },
 		{ key = "hideVoice", info = L.VoiceInfo, messageOn = L.VoiceOff, messageOff = L.VoiceOn, reload = true },
-		{ key = "hideEditboxBorder", info = L.EditBoxBorderInfo, messageOn = L.EditBoxBorderOff, messageOff = L.EditBoxBorderOn, reload = true, onToggle = function() XCHT_DB.enableSimpleEditbox = false end },
-		{ key = "enableSimpleEditbox", info = L.SimpleEditBoxInfo, messageOn = L.SimpleEditBoxOn, messageOff = L.SimpleEditBoxOff, reload = true, onShow = function(_) setEnabled("checkbox", addon.aboutPanel.btnSEBDesign, XCHT_DB.enableSimpleEditbox) end, onToggle = function(val, _) XCHT_DB.hideEditboxBorder = false setEnabled("checkbox", addon.aboutPanel.btnSEBDesign, val) end },
+		-- hiding the border and the simple edit box exclude each other
+		{ key = "hideEditboxBorder", info = L.EditBoxBorderInfo, messageOn = L.EditBoxBorderOff, messageOff = L.EditBoxBorderOn, reload = true, onToggle = function(val)
+			if val then
+				XCHT_DB.enableSimpleEditbox = false
+				local other = addon.aboutPanel.btnenableSimpleEditbox
+				if other then other:SetChecked(false) end
+				setEnabled("checkbox", addon.aboutPanel.btnenableSEBDesign, false)
+			end
+		end },
+		{ key = "enableSimpleEditbox", info = L.SimpleEditBoxInfo, messageOn = L.SimpleEditBoxOn, messageOff = L.SimpleEditBoxOff, reload = true, onShow = function() setEnabled("checkbox", addon.aboutPanel.btnenableSEBDesign, XCHT_DB.enableSimpleEditbox) end, onToggle = function(val)
+			if val then
+				XCHT_DB.hideEditboxBorder = false
+				local other = addon.aboutPanel.btnhideEditboxBorder
+				if other then other:SetChecked(false) end
+			end
+			setEnabled("checkbox", addon.aboutPanel.btnenableSEBDesign, val)
+		end },
 		{ key = "enableSEBDesign", info = L.SEBDesignInfo, messageOn = L.SEBDesignOn, messageOff = L.SEBDesignOff, reload = true, adjustX = 45 },
 		{ key = "enableEditboxAdjusted", info = L.AdjustedEditboxInfo, messageOn = L.AdjustedEditboxOn, messageOff = L.AdjustedEditboxOff, reload = true },
-		{ key = "enableCopyButton", info = L.CopyPasteInfo, messageOn = L.CopyPasteOn, messageOff = L.CopyPasteOff, reload = true, onShow = function(_) setEnabled("checkbox", addon.aboutPanel.btnCopyPasteLeft, XCHT_DB.enableCopyButton) end, onToggle = function(val, _) setEnabled("checkbox", addon.aboutPanel.btnCopyPasteLeft, val) end },
+		{ key = "enableCopyButton", info = L.CopyPasteInfo, messageOn = L.CopyPasteOn, messageOff = L.CopyPasteOff, reload = true, onShow = function() setEnabled("checkbox", addon.aboutPanel.btnenableCopyButtonLeft, XCHT_DB.enableCopyButton) end, onToggle = function(val) setEnabled("checkbox", addon.aboutPanel.btnenableCopyButtonLeft, val) end },
 		{ key = "enableCopyButtonLeft", info = L.CopyPasteLeftInfo, messageOn = L.CopyPasteLeftOn, messageOff = L.CopyPasteLeftOff, reload = true, adjustX = 45 },
 		{ key = "enableChatTextFade", info = L.ChatTextFadeInfo, messageOn = L.ChatTextFadeOn, messageOff = L.ChatTextFadeOff, reload = true },
 		{ key = "disableChatFrameFade", info = L.ChatFrameFadeInfo, messageOn = L.ChatFrameFadeOn, messageOff = L.ChatFrameFadeOff, reload = true },
@@ -455,7 +463,6 @@ function configFrame:EnableConfig()
 	-- Outgoing Whisper Color
 	local btnOutWhisperColor = createCheckbutton(addon.additionalSettings, L.EnableOutWhisperColor)
 	bindToggle(btnOutWhisperColor, "enableOutWhisperColor", {
-		showReload = true,
 		onToggle = function()
 			addon:setOutWhisperColor()
 		end,
@@ -464,7 +471,9 @@ function configFrame:EnableConfig()
 	addon.additionalSettings.btnOutWhisperColor = btnOutWhisperColor
 
 	-- Color picker
-	local btnOutWhisperColorPicker = createColorPicker(addon.additionalSettings, XCHT_DB, "outWhisperColor", L.ChangeOutgoingWhisperColor)
+	local btnOutWhisperColorPicker = createColorPicker(addon.additionalSettings, XCHT_DB, "outWhisperColor", L.ChangeOutgoingWhisperColor, function()
+		addon:setOutWhisperColor()
+	end)
 	addConfigEntry(addon.additionalSettings.name, btnOutWhisperColorPicker, 20, -25)
 	addon.additionalSettings.btnOutWhisperColorPicker = btnOutWhisperColorPicker
 
@@ -472,7 +481,7 @@ function configFrame:EnableConfig()
 	local btnDisableChatEnterLeaveNotice = createCheckbutton(addon.additionalSettings, L.DisableChatEnterLeaveNotice)
 	bindToggle(btnDisableChatEnterLeaveNotice, "disableChatEnterLeaveNotice", {
 		onToggle = function()
-			addon:setDisableChatEnterLeaveNotice()
+			addon.setDisableChatEnterLeaveNotice()
 		end,
 	})
 	addConfigEntry(addon.additionalSettings.name, btnDisableChatEnterLeaveNotice, 20, -30)
@@ -483,6 +492,11 @@ function configFrame:EnableConfig()
 	bindToggle(btnPlayerChatStyle, "enablePlayerChatStyle", {
 		messageOn = L.PlayerChatStyleOn,
 		messageOff = L.PlayerChatStyleOff,
+		onToggle = function(enabled)
+			if enabled and addon.initPlayerInfo then
+				addon.initPlayerInfo()
+			end
+		end,
 	})
 	addConfigEntry(addon.additionalSettings.name, btnPlayerChatStyle, 20, -30)
 	addon.additionalSettings.btnPlayerChatStyle = btnPlayerChatStyle

@@ -1,12 +1,5 @@
 --[[
 	wrapper.lua - Event handling wrapper and lifecycle management for XanChat
-	Improvements:
-	- Simplified DebugPrint with direct table.concat
-	- Consolidated event dispatch with early returns
-	- Improved ticker management with direct cleanup
-	- Better hook tracking to prevent duplicates
-	- Cleaner callback integration
-	- Removed redundant state initialization
 ]]
 
 local ADDON_NAME, private = ...
@@ -63,6 +56,7 @@ end
 local function Dispatch(_, event, ...)
 	if event == "ADDON_LOADED" then
 		if ... == ADDON_NAME then
+			frame:UnregisterEvent("ADDON_LOADED")
 			addon.wrapperLoaded = true
 			if type(addon.OnLoad) == "function" then
 				addon:OnLoad()
@@ -73,6 +67,7 @@ local function Dispatch(_, event, ...)
 	end
 
 	if event == "PLAYER_LOGIN" then
+		frame:UnregisterEvent("PLAYER_LOGIN")
 		if type(addon.OnEnable) == "function" then
 			addon:OnEnable()
 		end
@@ -83,7 +78,8 @@ local function Dispatch(_, event, ...)
 	local handlers = state.events[event]
 	if not handlers then return end
 
-	for _, handler in ipairs(handlers) do
+	for i = 1, #handlers do
+		local handler = handlers[i]
 		if type(handler) == "string" then
 			local fn = addon[handler]
 			if fn then fn(addon, event, ...) end

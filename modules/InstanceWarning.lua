@@ -1,10 +1,5 @@
 --[[
-	InstanceWarning.lua - Instance warning system for XanChat
-	Refactored for:
-	- Simplified instance type checking
-	- Improved warning state tracking
-	- Better cleanup on shutdown
-	- Consolidated redundant nil checks
+	InstanceWarning.lua - Tells the player once per dungeon/raid that some chat features can be limited there
 ]]
 
 local ADDON_NAME, private = ...
@@ -104,11 +99,8 @@ end
 -- ============================================================================
 
 function addon.InitInstanceWarning()
-	if not addon or not addon.dbg then
-		return false
-	end
-
-	addon.dbg("InstanceWarning: initializing instance warning system")
+	if addon._instanceWarningActive then return true end
+	addon._instanceWarningActive = true
 
 	-- Register event handlers
 	if addon.RegisterEvent then
@@ -122,9 +114,7 @@ function addon.InitInstanceWarning()
 end
 
 function addon.ShutdownInstanceWarning()
-	if addon.dbg then
-		addon.dbg("InstanceWarning: shutting down instance warning system")
-	end
+	addon._instanceWarningActive = nil
 
 	-- Unregister event handlers
 	if addon.UnregisterEvent then

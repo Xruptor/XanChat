@@ -1,10 +1,8 @@
 --[[
 	stickychannels.lua - Sticky channels list management for XanChat
-	Improvements:
-	- Reused common UI helpers from filter.lua (extracted to local)
-	- Simplified frame setup
-	- Better early returns
-	- Reduced redundant code
+
+	A sticky chat type stays selected in the edit box after sending a message.
+	Values are stored as 1 (sticky) or 0 (not sticky).
 ]]
 
 local ADDON_NAME, private = ...
@@ -128,12 +126,15 @@ local function buildStickyChannelsList()
 		bar_chk:SetEnabled(not isRestricted())
 
 		bar_chk:SetScript("OnClick", function(self)
-			if not guardRestricted() and self.xData and self.xData.name then
-				local newVal = not self:GetChecked()
-				XCHT_DB.stickyChannelsList[self.xData.name] = newVal and 1 or 0
-				self:SetChecked(newVal)
-				addon:UpdateStickyChannels()
+			if not self.xData or not self.xData.name then return end
+			if guardRestricted() then
+				-- undo the click, the setting did not change
+				self:SetChecked(XCHT_DB.stickyChannelsList[self.xData.name] == 1)
+				return
 			end
+			-- GetChecked already returns the new state inside OnClick
+			XCHT_DB.stickyChannelsList[self.xData.name] = self:GetChecked() and 1 or 0
+			addon:UpdateStickyChannels()
 		end)
 
 		barSlot:Show()
@@ -149,6 +150,7 @@ end
 
 function addon:EnableStickyChannelsList()
 	setupStickyChannelsUI()
+	self:UpdateStickyChannels()
 end
 
 function addon:DoStickyChannelsList()
@@ -156,10 +158,11 @@ function addon:DoStickyChannelsList()
 end
 
 function addon:UpdateStickyChannels()
-	if not chatTypeInfo or not XCHT_DB.stickyChannelsList then return end
+	if not chatTypeInfo or not XCHT_DB or not XCHT_DB.stickyChannelsList then return end
 	for k, v in pairs(XCHT_DB.stickyChannelsList) do
 		if chatTypeInfo[k] then
-			chatTypeInfo[k].sticky = v and 1 or 0
+			-- 0 is truthy in Lua, compare against 1
+			chatTypeInfo[k].sticky = (v == 1 or v == true) and 1 or 0
 		end
 	end
 end

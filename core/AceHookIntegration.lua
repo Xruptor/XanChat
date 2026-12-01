@@ -1,11 +1,10 @@
 --[[
-	AceHookIntegration.lua - AceHook integration and hook management for XanChat
-	Improvements:
-	- Consolidated proxy transfer state cleanup
-	- Simplified frame field iteration
-	- Better nil handling in CreateProxy
-	- Improved resetCaptureState efficiency
-	- Cleaner proxy frame setup
+	AceHookIntegration.lua - AceHook integration and the capture proxy for XanChat
+
+	The proxy is a ScrollingMessageFrame that temporarily takes on every non-function field of a
+	real chat frame, including [0] (the frame's userdata). Because of [0], widget methods such as
+	GetName() act on the real frame, while AddMessage is hooked so the formatted line Blizzard
+	produces can be captured instead of shown.
 ]]
 
 local ADDON_NAME, private = ...
@@ -120,14 +119,13 @@ end
 -- PROXY FRAME MIRRORING
 -- ============================================================================
 
+-- Key 0 (the widget userdata) must be copied, see the header comment
 local function isMirrorableFrameField(fieldName, value)
 	return not PROXY_COPY_SKIP_FIELDS[fieldName] and type(value) ~= "function"
 end
 
 -- Create a proxy frame that mirrors the source frame state
 local function CreateProxy(_, frame)
-	if addon.dbg then addon.dbg("CreateProxy: mirroring frame state to proxy") end
-
 	local proxy = captureProxyFrame or ensureCaptureProxyFrame()
 	if not proxy then
 		return frame
@@ -150,7 +148,8 @@ local function CreateProxy(_, frame)
 		end
 	end
 
-	-- Override IsShown to always return true
+	-- Report the proxy as shown so Blizzard does not flash tabs from the proxy call.
+	-- The tab flash is done afterwards on the real frame instead.
 	proxyTransferState.originalIsShown = (proxy.IsShown == nil and MISSING_VALUE) or proxy.IsShown
 	proxy.IsShown = function() return true end
 
@@ -159,8 +158,6 @@ end
 
 -- Restore the proxy frame to its original state
 local function RestoreProxy()
-	if addon.dbg then addon.dbg("RestoreProxy: undoing mirrored proxy state") end
-
 	if not captureProxyFrame then
 		return
 	end
@@ -200,7 +197,6 @@ addon.AddMessage = function(_, frame, text, r, g, b, id, ...)
 		captureState.color.g = g
 		captureState.color.b = b
 		captureState.color.id = id
-		if addon.dbg then addon.dbg("capture proxy stored formatter output") end
 		return
 	end
 

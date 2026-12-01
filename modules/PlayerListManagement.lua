@@ -1,11 +1,5 @@
 --[[
-	PlayerListManagement.lua - Player list management and caching for XanChat
-	Improvements:
-	- Consolidated event registration with table loop
-	- Reduced redundant secret value checks
-	- Simplified throttle function
-	- Better nil handling in getPlayerInfo
-	- Improved addToPlayerList flow
+	PlayerListManagement.lua - Player list (level/class cache) for XanChat
 ]]
 
 local ADDON_NAME, private = ...
@@ -19,6 +13,11 @@ addon.L = (private and private.L) or addon.L or {}
 -- ============================================================================
 
 local PLAYERLIST_MAX = 1000
+
+addon.playerList = addon.playerList or {}
+addon.playerListByName = addon.playerListByName or {}
+addon.playerListRing = addon.playerListRing or {}
+addon.playerListRingPos = addon.playerListRingPos or 0
 
 -- Strips and removes all whitespace characters. "Area 52" -> "area52"
 local function stripAndLowercase(text)
@@ -79,7 +78,7 @@ local function getPlayerInfo(guid, nameWithRealm, playerName, serverName)
 	-- 1. Check guid first (if provided and not secret)
 	if guid and not isSecret(guid) and type(guid) == "string" then
 		result = addon.playerListByName and addon.playerListByName[guid]
-		if result and addon.dbg then
+		if result and addon.debugChat then
 			addon.dbg("-->getPlayerInfo: found by guid="..addon.dbgSafeValue(guid))
 		end
 	end
@@ -87,7 +86,7 @@ local function getPlayerInfo(guid, nameWithRealm, playerName, serverName)
 	-- 2. Check exact name with realm (e.g., "Xruptor-Area52")
 	if not result and nameWithRealm and not isSecret(nameWithRealm) and type(nameWithRealm) == "string" then
 		result = addon.playerListByName and addon.playerListByName[nameWithRealm]
-		if result and addon.dbg then
+		if result and addon.debugChat then
 			addon.dbg("-->getPlayerInfo: found by nameWithRealm="..addon.dbgSafeValue(nameWithRealm))
 		end
 
@@ -95,7 +94,7 @@ local function getPlayerInfo(guid, nameWithRealm, playerName, serverName)
 		if not result then
 			local lowerWithRealm = nameWithRealm:lower()
 			result = addon.playerListByName and addon.playerListByName[lowerWithRealm]
-			if result and addon.dbg then
+			if result and addon.debugChat then
 				addon.dbg("-->getPlayerInfo: found by lowerWithRealm="..addon.dbgSafeValue(lowerWithRealm))
 			end
 		end
@@ -114,10 +113,10 @@ local function getPlayerInfo(guid, nameWithRealm, playerName, serverName)
 			if not result then
 				local lowerCombined = combinedName:lower()
 				result = addon.playerListByName and addon.playerListByName[lowerCombined]
-				if result and addon.dbg then
+				if result and addon.debugChat then
 					addon.dbg("-->getPlayerInfo: found by combined lowercase="..addon.dbgSafeValue(lowerCombined))
 				end
-			elseif result and addon.dbg then
+			elseif result and addon.debugChat then
 				addon.dbg("-->getPlayerInfo: found by combined name="..addon.dbgSafeValue(combinedName))
 			end
 
@@ -128,7 +127,7 @@ local function getPlayerInfo(guid, nameWithRealm, playerName, serverName)
 				local key = cleanName.."-"..realmKey
 				result = addon.playerList and addon.playerList[key]
 
-				if result and addon.dbg then
+				if result and addon.debugChat then
 					addon.dbg("-->getPlayerInfo: found by cleanName-key="..addon.dbgSafeValue(key))
 				end
 			end
@@ -141,11 +140,17 @@ end
 local function addToPlayerList(guid, name, realm, level, class, bnName, pin)
 	if not addon then return end
 
-	if addon and addon.dbg then
-		addon.dbg("addToPlayerList: guid="..addon.dbgSafeValue(guid).."name="..addon.dbgSafeValue(name).." level="..addon.dbgSafeValue(level).." class="..addon.dbgSafeValue(class).." realm="..addon.dbgSafeValue(realm))
+	if addon.debugChat then
+		addon.dbg("addToPlayerList: guid="..addon.dbgSafeValue(guid).." name="..addon.dbgSafeValue(name).." level="..addon.dbgSafeValue(level).." class="..addon.dbgSafeValue(class).." realm="..addon.dbgSafeValue(realm))
 	end
 
-	if not name or not level or not class or level <= 0 then
+	-- never store secret values, they cannot be compared or used as table keys
+	local isSecret = addon.isSecretValue
+	if isSecret(guid) or isSecret(name) or isSecret(realm) or isSecret(level) or isSecret(class) or isSecret(bnName) then
+		return
+	end
+
+	if type(name) ~= "string" or name == "" or not class or type(level) ~= "number" or level <= 0 then
 		return
 	end
 
@@ -237,7 +242,7 @@ local function initUpdateCurrentPlayer()
 	local level = UnitLevel("player")
 	local guid = UnitGUID("player")
 
-	if addon and addon.dbg then
+	if addon.debugChat then
 		addon.dbg("-->initUpdateCurrentPlayer: name="..addon.dbgSafeValue(name).." level="..addon.dbgSafeValue(level).." class="..addon.dbgSafeValue(classFile))
 	end
 
@@ -262,17 +267,12 @@ local function doRosterUpdate()
 			local level = UnitLevel(unitId)
 			local guid = UnitGUID(unitId)
 
-			if addon and addon.dbg and playerName then
+			if addon.debugChat and playerName then
 				addon.dbg("-->doRosterUpdate: unit="..addon.dbgSafeValue(unitId).." name="..addon.dbgSafeValue(playerName).." className="..addon.dbgSafeValue(className).." classFile="..addon.dbgSafeValue(classFile).." level="..addon.dbgSafeValue(level))
 			end
 
-			if playerName and level and level > 0 and classFile and classFile ~= 0 then
-				addToPlayerList(guid, playerName, playerServer, level, classFile)
-			elseif playerName and level and level > 0 and (not classFile or classFile == 0) then
-				if addon and addon.dbg then
-					addon.dbg("-->doRosterUpdate: Adding player with class=0: "..addon.dbgSafeValue(playerName))
-				end
-				addToPlayerList(guid, playerName, playerServer, level, 0)
+			if playerName and not addon.isSecretValue(level) and type(level) == "number" and level > 0 then
+				addToPlayerList(guid, playerName, playerServer, level, classFile or 0)
 			end
 		end
 	end
@@ -305,15 +305,22 @@ local function doFriendUpdate()
 	end
 end
 
-local function doGuildUpdate()
+-- Asks the server for a fresh guild roster. Only call this from login/guild changes,
+-- never from GUILD_ROSTER_UPDATE itself or it keeps requesting rosters forever.
+local function requestGuildRoster()
 	if not IsInGuild() then return end
 	if C_GuildInfo and C_GuildInfo.GuildRoster then
 		C_GuildInfo.GuildRoster()
 	elseif GuildRoster then
 		GuildRoster()
 	end
+end
 
-	local numMembers = GetNumGuildMembers and GetNumGuildMembers(true) or 0
+local function doGuildUpdate()
+	if not IsInGuild() or not GetNumGuildMembers then return end
+
+	local numMembers = GetNumGuildMembers() or 0
+	local realmName = GetRealmName()
 	for i = 1, numMembers do
 		local name, _, _, level, _, _, _, _, online, _, class, _, _, _, _, _, guid = GetGuildRosterInfo(i)
 
@@ -322,7 +329,7 @@ local function doGuildUpdate()
 			if playerName and playerServer and playerServer ~= "" then
 				addToPlayerList(guid, playerName, playerServer, level, class, nil, true)
 			else
-				addToPlayerList(guid, name, GetRealmName(), level, class, nil, true)
+				addToPlayerList(guid, name, realmName, level, class, nil, true)
 			end
 		end
 	end
@@ -332,55 +339,65 @@ end
 -- PLAYER INFO INITIALIZATION
 -- ============================================================================
 
-local function initPlayerInfo()
-	if not addon then return end
+local throttlePending = {}
 
+local function throttle(key, delay, fn)
+	if throttlePending[key] then return end
+	throttlePending[key] = true
+	if C_Timer and C_Timer.After then
+		C_Timer.After(delay, function()
+			throttlePending[key] = nil
+			fn()
+		end)
+	else
+		throttlePending[key] = nil
+		fn()
+	end
+end
+
+local function isGroupUnit(unit)
+	if type(unit) ~= "string" then return false end
+	return string.sub(unit, 1, 5) == "party" or string.sub(unit, 1, 4) == "raid"
+end
+
+-- The list only feeds the stylized names (levels), so it is only kept up to date when that option is on
+local function initPlayerInfo()
+	if addon._playerInfoEventsRegistered then return end
 	if not (XCHT_DB and XCHT_DB.enablePlayerChatStyle) then
 		return
 	end
+	addon._playerInfoEventsRegistered = true
 
-	local throttlePending = {}
-	local function throttle(key, delay, fn)
-		if throttlePending[key] then return end
-		throttlePending[key] = true
-		if C_Timer and C_Timer.After then
-			C_Timer.After(delay, function()
-				throttlePending[key] = nil
-				fn()
-			end)
-		else
-			throttlePending[key] = nil
-			fn()
-		end
-	end
+	local function guildUpdate() throttle("guild", 0.5, doGuildUpdate) end
+	local function friendUpdate() throttle("friends", 0.5, doFriendUpdate) end
+	local function rosterUpdate() throttle("roster", 0.3, doRosterUpdate) end
 
-	-- Consolidated event registration with table loop
-	local EVENT_HANDLERS = {
-		{ "GUILD_ROSTER_UPDATE", "guild", 0.5, doGuildUpdate },
-		{ "PLAYER_GUILD_UPDATE", "guild", 0.5, doGuildUpdate },
-		{ "FRIENDLIST_UPDATE", "friends", 0.5, doFriendUpdate },
-		{ "BN_CONNECTED", "friends", 0.5, doFriendUpdate },
-		{ "BN_DISCONNECTED", "friends", 0.5, doFriendUpdate },
-		{ "BN_FRIEND_ACCOUNT_ONLINE", "friends", 0.5, doFriendUpdate },
-		{ "BN_FRIEND_ACCOUNT_OFFLINE", "friends", 0.5, doFriendUpdate },
-		{ "RAID_ROSTER_UPDATE", "roster", 0.3, doRosterUpdate },
-		{ "GROUP_ROSTER_UPDATE", "roster", 0.3, doRosterUpdate },
-		{ "PLAYER_ENTERING_WORLD", "roster", 0.3, doRosterUpdate },
-		{ "UPDATE_INSTANCE_INFO", "roster", 0.3, doRosterUpdate },
-		{ "ZONE_CHANGED_NEW_AREA", "roster", 0.3, doRosterUpdate },
-		{ "UNIT_NAME_UPDATE", "roster", 0.3, doRosterUpdate },
-		{ "UNIT_PORTRAIT_UPDATE", "roster", 0.3, doRosterUpdate },
-		{ "PLAYER_LEVEL_UP", "levelup", 0, initUpdateCurrentPlayer },
-	}
+	addon:RegisterEvent("GUILD_ROSTER_UPDATE", guildUpdate)
+	addon:RegisterEvent("PLAYER_GUILD_UPDATE", function()
+		requestGuildRoster()
+		guildUpdate()
+	end)
+	addon:RegisterEvent("FRIENDLIST_UPDATE", friendUpdate)
+	addon:RegisterEvent("BN_CONNECTED", friendUpdate)
+	addon:RegisterEvent("BN_DISCONNECTED", friendUpdate)
+	addon:RegisterEvent("BN_FRIEND_ACCOUNT_ONLINE", friendUpdate)
+	addon:RegisterEvent("BN_FRIEND_ACCOUNT_OFFLINE", friendUpdate)
+	addon:RegisterEvent("GROUP_ROSTER_UPDATE", rosterUpdate)
+	addon:RegisterEvent("PLAYER_ENTERING_WORLD", rosterUpdate)
+	-- names and levels of group members can arrive after the roster update
+	addon:RegisterEvent("UNIT_NAME_UPDATE", function(_, _, unit)
+		if isGroupUnit(unit) then rosterUpdate() end
+	end)
+	addon:RegisterEvent("UNIT_LEVEL", function(_, _, unit)
+		if isGroupUnit(unit) then rosterUpdate() end
+	end)
+	addon:RegisterEvent("PLAYER_LEVEL_UP", initUpdateCurrentPlayer)
 
-	for _, eventInfo in ipairs(EVENT_HANDLERS) do
-		local event, throttleKey, delay, handler = unpack(eventInfo)
-		if handler == initUpdateCurrentPlayer then
-			addon:RegisterEvent(event, handler)
-		else
-			addon:RegisterEvent(event, function() throttle(throttleKey, delay, handler) end)
-		end
-	end
+	initUpdateCurrentPlayer()
+	doRosterUpdate()
+	doFriendUpdate()
+	requestGuildRoster()
+	doGuildUpdate()
 end
 
 -- ============================================================================
@@ -394,3 +411,4 @@ addon.initUpdateCurrentPlayer = initUpdateCurrentPlayer
 addon.doRosterUpdate = doRosterUpdate
 addon.doFriendUpdate = doFriendUpdate
 addon.doGuildUpdate = doGuildUpdate
+addon.requestGuildRoster = requestGuildRoster

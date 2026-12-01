@@ -1,11 +1,5 @@
 --[[
 	ChatFrameSetup.lua - Chat frame initialization and configuration for XanChat
-	Refactored for:
-	- Consolidated redundant nil checks
-	- Simplified frame setup logic
-	- Better separation of concerns
-	- Improved early returns
-	- More efficient alpha and font handling
 ]]
 
 local ADDON_NAME, private = ...
@@ -39,12 +33,13 @@ local function configureMaxLines(frame)
 	frame:SetMaxLines(minLines)
 end
 
--- Configure alpha levels on a chat frame
-local function configureAlpha(frame, frameName)
-	local alpha = _G.DEFAULT_CHATFRAME_ALPHA or 0.25
+-- Background alpha: the user's alpha when frame fading is disabled, otherwise hidden
+-- until Blizzard fades it in on mouse over (same as the default UI at rest)
+local function configureAlpha(frameName)
+	local alpha = 0
 
 	if _G.XCHT_DB and _G.XCHT_DB.disableChatFrameFade then
-		alpha = _G.XCHT_DB.userChatAlpha or alpha
+		alpha = tonumber(_G.XCHT_DB.userChatAlpha) or _G.DEFAULT_CHATFRAME_ALPHA or 0.25
 	end
 
 	if _G.CHAT_FRAME_TEXTURES then
@@ -55,6 +50,38 @@ local function configureAlpha(frame, frameName)
 			end
 		end
 	end
+end
+
+-- Keeps the background at the user's alpha. Blizzard fades the background in on mouse over
+-- and back to the window alpha afterwards, so both fades are cancelled right after they start.
+local function holdBackgroundAlpha(chatFrame)
+	local db = _G.XCHT_DB
+	if not db or not db.disableChatFrameFade or not chatFrame or not chatFrame.GetName then return end
+
+	local frameName = chatFrame:GetName()
+	if not frameName or not _G.CHAT_FRAME_TEXTURES then return end
+
+	local alpha = tonumber(db.userChatAlpha) or _G.DEFAULT_CHATFRAME_ALPHA or 0.25
+	for i = 1, #_G.CHAT_FRAME_TEXTURES do
+		local object = _G[frameName.._G.CHAT_FRAME_TEXTURES[i]]
+		if object then
+			if _G.UIFrameFadeRemoveFrame then
+				_G.UIFrameFadeRemoveFrame(object)
+			end
+			object:SetAlpha(alpha)
+		end
+	end
+end
+
+local function installFadeHooks()
+	if addon._fadeHooksInstalled then return end
+	if _G.FCF_FadeInChatFrame then
+		hooksecurefunc("FCF_FadeInChatFrame", holdBackgroundAlpha)
+	end
+	if _G.FCF_FadeOutChatFrame then
+		hooksecurefunc("FCF_FadeOutChatFrame", holdBackgroundAlpha)
+	end
+	addon._fadeHooksInstalled = true
 end
 
 -- Configure text fading on a chat frame
@@ -95,7 +122,7 @@ local function configureFont(frame)
 end
 
 -- Configure editbox design
-local function configureEditbox(editBox, frameName, chatFrame)
+local function configureEditbox(editBox, frameName)
 	if not editBox then return end
 	if not _G.XCHT_DB then return end
 
@@ -104,6 +131,12 @@ local function configureEditbox(editBox, frameName, chatFrame)
 		editBox.left = _G[frameName.."EditBoxLeft"]
 		editBox.right = _G[frameName.."EditBoxRight"]
 		editBox.mid = _G[frameName.."EditBoxMid"]
+	end
+
+	local function hideBorderPieces()
+		if editBox.left then editBox.left:SetAlpha(0) end
+		if editBox.right then editBox.right:SetAlpha(0) end
+		if editBox.mid then editBox.mid:SetAlpha(0) end
 	end
 
 	-- Remove alt keypress from EditBox
@@ -136,9 +169,7 @@ local function configureEditbox(editBox, frameName, chatFrame)
 
 	-- Apply simple editbox design or normal design
 	if _G.XCHT_DB.enableSimpleEditbox then
-		editBox.left:SetAlpha(0)
-		editBox.right:SetAlpha(0)
-		editBox.mid:SetAlpha(0)
+		hideBorderPieces()
 
 		-- Clear focus textures to prevent overlapping borders
 		if editBox.focusLeft then editBox.focusLeft:SetTexture(nil) end
@@ -159,9 +190,7 @@ local function configureEditbox(editBox, frameName, chatFrame)
 		if editBox.focusLeft then editBox.focusLeft:SetTexture(nil) end
 		if editBox.focusRight then editBox.focusRight:SetTexture(nil) end
 		if editBox.focusMid then editBox.focusMid:SetTexture(nil) end
-		editBox.left:SetAlpha(0)
-		editBox.right:SetAlpha(0)
-		editBox.mid:SetAlpha(0)
+		hideBorderPieces()
 	end
 end
 
@@ -243,36 +272,22 @@ local function configureTabs(chatFrame)
 	end
 end
 
--- Setup editbox history hooks
-local function setupEditboxHistory(editBox)
-	if not editBox then return end
-
-	local name = editBox:GetName()
-	if not _G.HistoryDB then return end
-
-	-- Initialize history array for this editbox if it doesn't exist
-	_G.HistoryDB[name] = _G.HistoryDB[name] or {}
-	editBox.historyLines = _G.HistoryDB[name]
-	editBox.historyIndex = 0
-
-	editBox:HookScript("OnShow", function(self)
-		self.historyIndex = 0
-	end)
-
-	if addon.AddEditBoxHistoryLine then
-		addon:SecureHook(editBox, "AddHistoryLine", function(eb)
-			if eb then addon.AddEditBoxHistoryLine(eb) end
-		end)
-	end
-	if addon.ClearEditBoxHistory then
-		addon:SecureHook(editBox, "ClearHistory", function(eb)
-			if eb then addon.ClearEditBoxHistory(eb) end
-		end)
-	end
-	if addon.OnArrowPressed then
-		editBox:HookScript("OnArrowPressed", function(self, key)
-			addon.OnArrowPressed(self, key)
-		end)
+-- Ctrl + wheel scrolls faster, Alt + wheel jumps to the top or bottom
+local function scrollChat(frame, delta)
+	if _G.IsControlKeyDown() then
+		for _ = 1, 5 do
+			if delta > 0 then frame:ScrollUp() else frame:ScrollDown() end
+		end
+	elseif _G.IsAltKeyDown() then
+		if delta > 0 then
+			frame:ScrollToTop()
+		else
+			frame:ScrollToBottom()
+		end
+	elseif delta > 0 then
+		frame:ScrollUp()
+	elseif delta < 0 then
+		frame:ScrollDown()
 	end
 end
 
@@ -294,22 +309,22 @@ local function setupChatFrame(chatID)
 
 	-- Configure frame properties
 	configureMaxLines(f)
-	configureAlpha(f, frameName)
+	configureAlpha(frameName)
 	configureFading(f)
 	configureLocking(f, chatID)
 	configureFont(f)
 
 	-- Basic frame settings
 	f:EnableMouseWheel(true)
-	if addon.scrollChat then
-		f:SetScript('OnMouseWheel', addon.scrollChat)
-	end
+	f:SetScript("OnMouseWheel", scrollChat)
 	f:SetClampRectInsets(0, 0, 0, 0)
 
 	-- Configure editbox
 	if editBox then
-		setupEditboxHistory(editBox)
-		configureEditbox(editBox, frameName, f)
+		if addon.SetupEditBoxHistory then
+			addon.SetupEditBoxHistory(editBox)
+		end
+		configureEditbox(editBox, frameName)
 		configureEditboxPosition(editBox, f)
 	end
 
@@ -327,10 +342,19 @@ local function setupChatFrame(chatID)
 end
 
 local function setupAllChatFrames()
-	if not _G.NUM_CHAT_WINDOWS then return end
-
-	for i = 1, _G.NUM_CHAT_WINDOWS do
+	for i = 1, addon.GetNumChatWindows() do
 		setupChatFrame(i)
+	end
+end
+
+-- Whisper/conversation windows opened after login (ChatFrame11 and up)
+local function setupTemporaryFrames()
+	if not _G.CHAT_FRAMES then return end
+	for _, frameName in ipairs(_G.CHAT_FRAMES) do
+		local frame = _G[frameName]
+		if frame and frame.isTemporary and frame.GetID then
+			setupChatFrame(frame:GetID())
+		end
 	end
 end
 
@@ -340,3 +364,6 @@ end
 
 addon.setupChatFrame = setupChatFrame
 addon.setupAllChatFrames = setupAllChatFrames
+addon.setupTemporaryFrames = setupTemporaryFrames
+addon.scrollChat = scrollChat
+addon.installFadeHooks = installFadeHooks
