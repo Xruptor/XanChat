@@ -91,7 +91,7 @@ local function ensureCaptureProxyFrame()
 		return captureProxyFrame
 	end
 
-	if addon.dbg then addon.dbg("Creating capture proxy frame") end
+	if addon.debugChat then addon.dbg("Creating capture proxy frame") end
 
 	captureProxyFrame = CreateFrame("ScrollingMessageFrame")
 	if Mixin and ChatFrameMixin then
@@ -126,6 +126,7 @@ end
 
 -- Create a proxy frame that mirrors the source frame state
 local function CreateProxy(_, frame)
+	if addon.debugChat then addon.dbg("CreateProxy: mirroring frame state to proxy") end
 	local proxy = captureProxyFrame or ensureCaptureProxyFrame()
 	if not proxy then
 		return frame
@@ -158,6 +159,7 @@ end
 
 -- Restore the proxy frame to its original state
 local function RestoreProxy()
+	if addon.debugChat then addon.dbg("RestoreProxy: undoing mirrored proxy state") end
 	if not captureProxyFrame then
 		return
 	end
@@ -197,6 +199,7 @@ addon.AddMessage = function(_, frame, text, r, g, b, id, ...)
 		captureState.color.g = g
 		captureState.color.b = b
 		captureState.color.id = id
+		if addon.debugChat then addon.dbg("capture proxy stored formatter output") end
 		return
 	end
 

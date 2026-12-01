@@ -33,6 +33,7 @@ addon.L = (private and private.L) or addon.L or {}
 local strsub = string.sub
 local isSecretValue = addon.isSecretValue
 local isSafeString = addon.isSafeString
+local SafeType = addon.SafeType
 local API = addon.API
 
 -- ============================================================================
@@ -42,10 +43,11 @@ local API = addon.API
 local WOW_PROJECT_ID = _G.WOW_PROJECT_ID
 local WOW_PROJECT_MAINLINE = _G.WOW_PROJECT_MAINLINE
 
--- WoW Forever runs the mainline UI under its own project id
-addon.IsForever = WOW_PROJECT_ID ~= nil and WOW_PROJECT_ID ~= WOW_PROJECT_MAINLINE
-	and (WOW_PROJECT_ID == _G.WOW_PROJECT_CAMELOT or WOW_PROJECT_ID == 18)
-addon.IsRetail = WOW_PROJECT_ID == WOW_PROJECT_MAINLINE or addon.IsForever
+-- IsRetail means the mainline chat UI (Edit Mode, minimal scroll bar, no scroll buttons).
+-- WoW Forever loads that same UI under a different project, so it is detected by the
+-- chat frame's ScrollBar, which only the mainline chat frame template has.
+local chatFrame1 = _G.ChatFrame1
+addon.IsRetail = WOW_PROJECT_ID == WOW_PROJECT_MAINLINE or (chatFrame1 ~= nil and chatFrame1.ScrollBar ~= nil)
 addon.IsClassic = WOW_PROJECT_ID == _G.WOW_PROJECT_CLASSIC
 addon.IsWLK_C = WOW_PROJECT_ID == _G.WOW_PROJECT_WRATH_CLASSIC
 
@@ -179,6 +181,20 @@ local function errorHandler(err)
 	return err
 end
 
+-- Blizzard's handler indexes discordInfo and compares its userID, so a secret or
+-- inaccessible discordInfo keeps the line off the proxy path too
+local function isDiscordInfoSecret(discordInfo)
+	if not discordInfo then return false end
+	if isSecretValue(discordInfo) then return true end
+	if _G.canaccesstable and SafeType(discordInfo) == "table" and not _G.canaccesstable(discordInfo) then return true end
+	return SafeType(discordInfo) == "table" and isSecretValue(discordInfo.userID)
+end
+
+-- proxy call target for xpcall, WoW's xpcall forwards the extra arguments
+local function callOriginalOnProxy(self, proxyFrame, event, ...)
+	return addon.callOriginalMessageHandler(self, proxyFrame, event, ...)
+end
+
 local function getChatTypeInfo(infoType)
 	local ChatTypeInfo = _G.ChatTypeInfo
 	if ChatTypeInfo and ChatTypeInfo[infoType] then
@@ -276,14 +292,24 @@ function addon:ParseChatEvent(frame, event, ...)
 	local arg1, arg2, arg3, _, _, arg6, arg7, arg8, arg9, _, arg11, arg12, arg13, arg14, _, arg16, arg17, arg18 = ...
 	local arg4 = (select(4, ...))
 
+	local debugging = addon.debugChat
+	if debugging then
+		addon.dbg("ParseChatEvent: START event="..event)
+	end
+
 	-- hidden sender in letterbox: only shows in the cinematic frame
 	if arg16 then
+		if debugging then
+			addon.dbg("ParseChatEvent: passthrough (hidden sender or not chat message)")
+		end
 		return nil, nil
 	end
 
-	local debugging = addon.debugChat
 	local isArg1Secret = isSecretValue(arg1)
 	local isArg2Secret = isSecretValue(arg2)
+	if debugging then
+		addon.dbg("ParseChatEvent: isSecret="..tostring(isArg1Secret or isArg2Secret))
+	end
 	local chatType = strsub(event, 10)
 	local info = getChatTypeInfo(chatType)
 	local infoType = chatType
@@ -309,23 +335,32 @@ function addon:ParseChatEvent(frame, event, ...)
 	s.EVENT = event
 	s.CHATGROUP = chatGroup
 	s.CHATTARGET = chatTarget
-	s.ACCESSID = API.GetAccessID(chatGroup, chatTarget)
-	s.TYPEID = API.GetAccessID(infoType, chatTarget, arg12 or arg13)
+	-- ChatHistory_GetAccessID writes Blizzard's history tables, only call it when nothing is secret.
+	-- Secret lines are added without access IDs, as before.
+	if isArg1Secret or isArg2Secret or isSecretValue(arg12) or isSecretValue(arg13) then
+		s.ACCESSID = nil
+		s.TYPEID = nil
+	else
+		s.ACCESSID = API.GetAccessID(chatGroup, chatTarget)
+		s.TYPEID = API.GetAccessID(infoType, chatTarget, arg12 or arg13)
+	end
 	s.chat_type = chatType
 	s.chat_target = chatTarget or ""
 	s.arg11 = arg11 or 0
 	s.arg13 = arg13
 
-	-- discord relayed guild chat keeps Blizzard's own formatting
+	-- discord relayed guild chat keeps Blizzard's own formatting.
+	-- discordInfo is secret during lockdown, it can only be indexed when accessible.
 	local isFromDiscord = false
-	if type(arg18) == "table" and not isSecretValue(arg18.userID) then
-		isFromDiscord = arg18.userID ~= nil and arg18.userID ~= 0
+	if not isSecretValue(arg18) and SafeType(arg18) == "table" and (not _G.canaccesstable or _G.canaccesstable(arg18)) then
+		local userID = arg18.userID
+		if not isSecretValue(userID) then
+			isFromDiscord = userID ~= nil and userID ~= 0
+		end
 	end
 
 	s.type_format = getTypeFormat(chatType) or ""
 	s.FORMAT_KIND = getMessageKind(chatType, s.type_format ~= "" and s.type_format or nil, isFromDiscord)
-
-	s.ARGS = addon.SafePack(...)
 
 	-- message text. Spaces and raid icons go through C functions that also take secret values.
 	local text = arg1 or ""
@@ -390,8 +425,8 @@ function addon:ParseChatEvent(frame, event, ...)
 	addon.extractChannelInfo(s, arg4, arg7, arg8, arg9, chatGroup)
 	s.player_flag = API.GetPFlag(arg6, arg7, arg8)
 
-	-- arg14 is isMobile
-	if arg14 and not isSecretValue(arg14) then
+	-- arg14 is isMobile (a boolean, never test it before the secret check)
+	if not isSecretValue(arg14) and arg14 then
 		s.mobile_icon = API.GetMobileEmbeddedTexture(info.r or 1, info.g or 1, info.b or 1) or ""
 	end
 
@@ -409,20 +444,25 @@ end
 -- OUTPUT HELPERS
 -- ============================================================================
 
--- function the chat frame keeps to rebuild the line when a censored message is revealed
+local function identityFormatter(text)
+	return text
+end
+
+-- function the chat frame keeps to rebuild the line when a censored message is revealed.
+-- Only used on the non-secret path, the prefix is a plain string there.
 local function createFormatter(prefix)
-	if prefix and prefix ~= "" then
+	if isSafeString(prefix) and prefix ~= "" then
 		return function(text)
 			return prefix..(text or "")
 		end
 	end
-	return function(text)
-		return text
-	end
+	return identityFormatter
 end
 
+-- normal path only: eventArgs is kept by the frame for censored line reveal and text to speech
+-- replay, and the tab flash goes through Blizzard's chat frame code
 local function addLine(frame, text, r, g, b, id, m, event, eventArgs, formatter)
-	frame:AddMessage(text, r, g, b, id, m.ACCESSID, m.TYPEID, event, eventArgs, formatter)
+	frame:AddMessage(text, r, g, b, id, m.ACCESSID, m.TYPEID, event, eventArgs, formatter or identityFormatter)
 	API.FlashTabIfNotShown(frame, m.INFO, m.CHATTYPE, m.CHATGROUP, m.CHATTARGET)
 end
 
@@ -509,23 +549,24 @@ local function processSecretPayload(frame, event, ...)
 		return
 	end
 
-	if not frameAcceptsSecretMessage(frame, m, arg1, arg2, arg4, arg7, arg9) then
-		if addon.debugChat then
-			addon.dbg("processSecretPayload: "..frame:GetName().." skipped "..event)
-		end
+	local frameShouldReceive = frameAcceptsSecretMessage(frame, m, arg1, arg2, arg4, arg7, arg9)
+	if addon.debugChat then
+		addon.dbg("processSecretPayload: frame="..tostring(frame:GetName()).." event="..event.." channel="..tostring(m.channel_number)
+			.." lockdown channel name="..tostring(addon.getChannelDisplayName(m)).." frameShouldReceive="..tostring(frameShouldReceive))
+	end
+	if not frameShouldReceive then
 		return true
 	end
 
 	addon.StylePlayerSection(m)
 
+	-- nameText is secret here, it is only concatenated or formatted, never compared
 	local kind = m.FORMAT_KIND
-	local playerLink = m.player_link
 	local nameText = m.styled_player_name
-	if nameText == nil or (not isSecretValue(nameText) and nameText == "") then
-		nameText = playerLink or arg2 or ""
+	if not isSecretValue(nameText) and (not nameText or nameText == "") then
+		nameText = m.player_link or arg2 or ""
 	end
 
-	local prefix = ""
 	local textToDisplay
 	local message = m.message_text or arg1
 
@@ -536,8 +577,7 @@ local function processSecretPayload(frame, event, ...)
 	elseif kind == "PLAYER" then
 		local header = safeFormat(m.type_format, m.player_flag..nameText, nameText) or (m.player_flag..nameText..": ")
 		local language = m.language ~= "" and ("["..m.language.."] ") or ""
-		prefix = API.GetTimestamp()..addon.buildChannelPrefix(m)..header..language..(m.mobile_icon or "")
-		textToDisplay = prefix..message
+		textToDisplay = API.GetTimestamp()..addon.buildChannelPrefix(m)..header..language..(m.mobile_icon or "")..message
 	elseif chatType == "CHANNEL_NOTICE" or chatType == "CHANNEL_NOTICE_USER" or chatType == "BN_INLINE_TOAST_ALERT" then
 		-- the notice type in arg1 is secret, so the notice text cannot be looked up
 		return true
@@ -560,19 +600,21 @@ local function processSecretPayload(frame, event, ...)
 		textToDisplay = _G.BN_INLINE_TOAST_BROADCAST_INFORM
 	elseif kind == "OUTPUT" and m.type_format ~= "" then
 		-- emotes, channel join/leave and the rest of Blizzard's generic player format
-		prefix = addon.buildChannelPrefix(m)..(safeFormat(m.type_format, m.player_flag..nameText, nameText) or "")
-		textToDisplay = prefix..arg1
+		textToDisplay = addon.buildChannelPrefix(m)..(safeFormat(m.type_format, m.player_flag..nameText, nameText) or "")..arg1
 	else
 		-- GUILD_ITEM_LOOTED: $s cannot be replaced in secret text
 		textToDisplay = arg1
 	end
 
-	if textToDisplay == nil then
+	-- boolean test only, a secret string cannot be compared to nil
+	if not textToDisplay then
 		return true
 	end
 
+	-- added directly, no eventArgs (Blizzard would later unpack secrets from an addon table),
+	-- no access IDs and no tab flash: the secret path stays out of Blizzard's chat state
 	local info = m.INFO or getChatTypeInfo(chatType)
-	addLine(frame, textToDisplay, info.r or 1, info.g or 1, info.b or 1, info.id or 0, m, event, addon.SafePack(...), createFormatter(prefix))
+	frame:AddMessage(textToDisplay, info.r or 1, info.g or 1, info.b or 1, info.id or 0)
 
 	return true
 end
@@ -604,27 +646,40 @@ end
 -- Main chat frame message event handler
 function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	local frameName = this and this.GetName and this:GetName()
+	local debugging = addon.debugChat
+	if debugging then
+		addon.dbg("ChatFrame_MessageEventHandler: START event="..tostring(event).." frame="..tostring(frameName))
+	end
 
 	-- not a frame we manage, or not a chat line: let Blizzard handle it
 	if not frameName or not addon.HookedFrames[frameName] or not isChatMessageEvent(event) then
+		if debugging then
+			addon.dbg("ChatFrame_MessageEventHandler: frame not managed, passthrough")
+		end
 		return addon.callOriginalMessageHandler(self, this, event, ...)
 	end
 
 	-- the FRIEND_ONLINE toast is added from an async callback, it cannot be captured
 	if event == "CHAT_MSG_BN_INLINE_TOAST_ALERT" then
+		if debugging then
+			addon.dbg("ChatFrame_MessageEventHandler: BN_INLINE_TOAST_ALERT, passing to Blizzard handler")
+		end
 		return addon.callOriginalMessageHandler(self, this, event, ...)
 	end
 
-	local arg1, arg2 = ...
-	if isSecretValue(arg1) or isSecretValue(arg2) then
-		if addon.debugChat then
-			self:DebugChatHandlerState("secret-payload")
-		end
+	-- Any secret in the arguments Blizzard compares or indexes keeps us off the proxy path,
+	-- the original handler is never called with secret args from here.
+	local arg1, arg2, _, _, arg5, _, _, _, _, _, _, arg12, arg13, _, _, _, _, arg18 = ...
+	local isSecretPayload = isSecretValue(arg1) or isSecretValue(arg2) or isSecretValue(arg5) or isSecretValue(arg12) or isSecretValue(arg13)
+		or isDiscordInfoSecret(arg18)
+	local processMode = addon.EventIsProcessed(event)
+	if debugging then
+		addon.dbg("ChatFrame_MessageEventHandler: isSecretPayload="..tostring(isSecretPayload).." processMode="..tostring(processMode))
+		self:DebugChatHandlerState(isSecretPayload and "secret-payload" or "normal")
+	end
+	if isSecretPayload then
 		return processSecretPayload(this, event, ...)
 	end
-
-	local debugging = addon.debugChat
-	local processMode = addon.EventIsProcessed(event)
 
 	arg1 = cleanCarriageReturns(arg1)
 	local _, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18 = ...
@@ -636,22 +691,33 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 		addon.runFrameMessageFilters(this, event, arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14)
 
 	if shouldDiscard then
+		if debugging then
+			addon.dbg("ChatFrame_MessageEventHandler: message discarded by Blizzard filters")
+		end
 		return true
+	end
+
+	-- a filter may hand back secret values, check before any comparison
+	if isSecretValue(f1) or isSecretValue(f2) then
+		return processSecretPayload(this, event, arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18)
 	end
 	if f1 == nil and f2 == nil then
 		f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14 = arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14
 	end
 
-	-- a filter may hand back secret values
-	if isSecretValue(f1) or isSecretValue(f2) then
-		return processSecretPayload(this, event, arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18)
+	if debugging then
+		addon.dbg("ChatFrame_MessageEventHandler: NON-SECRET path, using proxy capture")
 	end
 
 	local m, info = addon:ParseChatEvent(this, event, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, a15, a16, a17, a18)
 	if type(m) ~= "table" or not info then
 		-- hidden sender: never shown in the chat frame
+		if debugging then
+			addon.dbg("ChatFrame_MessageEventHandler: ParseChatEvent failed, passthrough")
+		end
 		return true
 	end
+	m.ARGS = addon.SafePack(f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, a15, a16, a17, a18)
 
 	local resolvedEvent = m.EVENT or event
 
@@ -666,13 +732,10 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	-- Let Blizzard build its line on the proxy. This also runs everything else the default
 	-- handler does (sounds, reply target, text to speech, channel bookkeeping).
 	local proxyFrame = addon:CreateProxy(this)
-	local handlerResult
 	m.CAPTUREOUTPUT = proxyFrame
 	addon.captureState.proxy = proxyFrame
 	-- errors are reported through the normal error handler, the proxy is always restored
-	local ok = xpcall(function()
-		handlerResult = addon.callOriginalMessageHandler(self, proxyFrame, event, arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18)
-	end, errorHandler)
+	local ok, handlerResult = xpcall(callOriginalOnProxy, errorHandler, self, proxyFrame, event, arg1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16, a17, a18)
 	addon:RestoreProxy()
 	m.CAPTUREOUTPUT = false
 	addon.captureState.proxy = nil
@@ -684,12 +747,25 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	end
 
 	-- Blizzard decided not to show this line in this frame (wrong channel, suppressed whisper, ...)
-	if type(m.OUTPUT) ~= "string" or not isSafeString(m.OUTPUT) then
+	-- boolean test only, the captured text can be secret
+	if not m.OUTPUT then
 		if debugging then
-			addon.dbg("ChatFrame_MessageEventHandler: nothing captured for "..event.." on "..frameName)
+			addon.dbg("ChatFrame_MessageEventHandler: capture miss, passthrough ("..event.." on "..frameName..")")
 		end
 		addon.resetCaptureState()
 		return handlerResult
+	end
+
+	-- Blizzard's own line came back secret: show it unchanged, nothing can be done to it
+	if not isSafeString(m.OUTPUT) then
+		if debugging then
+			addon.dbg("ChatFrame_MessageEventHandler: captured output is secret, added unchanged ("..event.." on "..frameName..")")
+		end
+		local color = addon.captureState.color
+		local row = m.INFO or info
+		this:AddMessage(m.OUTPUT, color.r or row.r or 1, color.g or row.g or 1, color.b or row.b or 1, color.id or row.id or 0)
+		addon.resetCaptureState()
+		return true
 	end
 
 	local capturedR = addon.captureState.color.r
@@ -757,7 +833,7 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	local isCensored = type(lineID) == "number" and C_ChatInfo and C_ChatInfo.IsChatLineCensored and C_ChatInfo.IsChatLineCensored(lineID)
 	local visibleText = isCensored and (arg1 or "") or textToDisplay
 
-	addLine(this, visibleText, outR, outG, outB, outID, m, event, addon.SafePack(...), createFormatter(pre..prefix))
+	addLine(this, visibleText, outR, outG, outB, outID, m, event, m.ARGS, createFormatter(pre..prefix))
 
 	if addon.fireCallback and hasCallbacks(FRAME_EVENTS.POST_ADDMESSAGE) then
 		addon.fireCallback(FRAME_EVENTS.POST_ADDMESSAGE, m, this, resolvedEvent, textToDisplay, outR, outG, outB, outID)
@@ -1101,9 +1177,6 @@ function addon:OnLoad()
 	if _G.XCHT_DB.disableChatFrameFade then
 		self:setUserAlpha()
 	end
-	if addon.installFadeHooks then
-		addon.installFadeHooks()
-	end
 
 	hideSocialButton()
 	moveSocialButtonToBottom()
@@ -1144,6 +1217,9 @@ function addon:OnEnable()
 
 	if addon.InitInstanceWarning then
 		addon.InitInstanceWarning()
+		if addon.debugChat then
+			addon.dbg("OnEnable: Instance Warning module initialized")
+		end
 	end
 
 	if addon.hookupAutoSave then
@@ -1163,6 +1239,9 @@ function addon:OnDisable()
 
 	if addon.ShutdownInstanceWarning then
 		addon.ShutdownInstanceWarning()
+		if addon.debugChat then
+			addon.dbg("OnDisable: Instance Warning module shut down")
+		end
 	end
 
 	if addon.uninstallUrlCopyHook then
@@ -1189,19 +1268,27 @@ function addon:EnableAddon()
 
 	if _G.ChatFrame_MessageEventHandler then
 		-- older clients: one global handler for every chat frame
-		self:RawHook(_G, "ChatFrame_MessageEventHandler", frameMessageEventHandler, true)
+		self:RawHook("ChatFrame_MessageEventHandler", frameMessageEventHandler, true)
 		self._rawHooks.ChatFrame_MessageEventHandler = true
 		self._chatEventHooked = "global"
+		if addon.debugChat then
+			addon.dbg("EnableAddon: global ChatFrame_MessageEventHandler RawHooked")
+		end
 	elseif _G.ChatFrameMixin and _G.ChatFrameMixin.MessageEventHandler then
 		self._chatEventHooked = "frame"
 		for frameName, frame in pairs(addon.HookedFrames) do
-			hookFrameHandler(frameName, frame)
+			if hookFrameHandler(frameName, frame) and addon.debugChat then
+				addon.dbg("EnableAddon: hooked "..frameName)
+			end
 		end
 	elseif addon.debugChat then
 		addon.dbg("EnableAddon: ERROR - no message handler available")
 	end
 
 	self._addonEnabled = true
+	if addon.debugChat then
+		addon.dbg("EnableAddon: COMPLETE hooks installed")
+	end
 end
 
 function addon:DisableAddon()
@@ -1212,8 +1299,11 @@ function addon:DisableAddon()
 	end
 
 	if self._chatEventHooked == "global" and self._rawHooks and self._rawHooks.ChatFrame_MessageEventHandler then
-		self:Unhook(_G, "ChatFrame_MessageEventHandler")
+		self:Unhook("ChatFrame_MessageEventHandler")
 		self._rawHooks.ChatFrame_MessageEventHandler = nil
+		if addon.debugChat then
+			addon.dbg("DisableAddon: unhooked global ChatFrame_MessageEventHandler")
+		end
 	elseif self._chatEventHooked == "frame" and self._hooks then
 		for frameName, originalFunc in pairs(self._hooks) do
 			local frame = addon.HookedFrames[frameName]

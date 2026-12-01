@@ -27,7 +27,7 @@ local sectionWorking = { ORG = sectionOriginal }
 
 local function getSafeValue(m, field)
 	local value = m and m[field]
-	if type(value) ~= "string" or not addon.isSafeString(value) then return "" end
+	if not addon.isSafeString(value) then return "" end
 	return value
 end
 
@@ -93,20 +93,16 @@ local function BuildMessagePrefix(m)
 		m = sectionWorking
 	end
 
-	local parts = {
-		addon.API.GetTimestamp(),
-		addon.buildChannelPrefix and addon.buildChannelPrefix(m) or "",
-		buildTypeHeader(m, getPlayerDisplay(m)),
-	}
-
 	local language = getSafeValue(m, "language")
 	if language ~= "" then
-		parts[#parts + 1] = "["..language.."] "
+		language = "["..language.."] "
 	end
 
-	parts[#parts + 1] = getSafeValue(m, "mobile_icon")
-
-	return table.concat(parts)
+	return addon.API.GetTimestamp()
+		..(addon.buildChannelPrefix and addon.buildChannelPrefix(m) or "")
+		..buildTypeHeader(m, getPlayerDisplay(m))
+		..language
+		..getSafeValue(m, "mobile_icon")
 end
 
 -- ============================================================================

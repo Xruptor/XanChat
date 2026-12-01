@@ -33,9 +33,11 @@ end
 -- Frame mode (current clients): the frame's own MessageEventHandler saved before we replaced it.
 local function getOriginalMessageHandler(self, frame)
 	if self._chatEventHooked == "global" then
-		-- AceHook keys object hooks by the object itself, so this is hooks[_G] and not hooks._G
-		local globalHooks = self.hooks and self.hooks[_G]
-		return globalHooks and globalHooks.ChatFrame_MessageEventHandler
+		-- RawHook by string name stores the original at hooks.ChatFrame_MessageEventHandler.
+		-- An object form hook (RawHook(_G, ...)) would be keyed by the table, hooks[_G], never hooks._G.
+		local hooks = self.hooks
+		if not hooks then return nil end
+		return hooks.ChatFrame_MessageEventHandler or (hooks[_G] and hooks[_G].ChatFrame_MessageEventHandler)
 	end
 
 	local frameName = frame and frame.GetName and frame:GetName()

@@ -39,33 +39,31 @@ end
 -- ============================================================================
 -- SECRET VALUE PROTECTION
 -- ============================================================================
--- issecretvalue/canaccessvalue accept any value and never raise, so they are called directly.
--- Clients without them have no secret values at all.
-
-local issecretvalue = _G.issecretvalue
-local canaccessvalue = _G.canaccessvalue
-
-local isSecretValue
-if type(issecretvalue) == "function" then
-	-- never compare the value itself here, comparisons on secret values are not allowed
-	isSecretValue = function(v)
-		return issecretvalue(v) and true or false
+-- issecretvalue fails by raising an error on secret values on some builds, so both checks are
+-- pcall-wrapped and fail closed (an error counts as secret / not accessible).
+local function isSecretValue(v)
+	local fn = _G.issecretvalue
+	if type(fn) ~= "function" then
+		return false
 	end
-else
-	isSecretValue = function() return false end
+
+	local ok, res = pcall(fn, v)
+	return not (ok and not res)
 end
 
-local canAccessValue
-if type(canaccessvalue) == "function" then
-	canAccessValue = function(v)
-		return canaccessvalue(v) and true or false
+local function canAccessValue(v)
+	local fn = _G.canaccessvalue
+	if type(fn) ~= "function" then
+		return true
 	end
-else
-	canAccessValue = function() return true end
+
+	local ok, res = pcall(fn, v)
+	return ok and res
 end
 
 local function SafeType(v)
-	return type(v)
+	local ok, result = pcall(_G.type, v)
+	return ok and result or nil
 end
 
 local function ApplyDefaults(target, defaults)
@@ -80,7 +78,7 @@ end
 
 -- A string we are allowed to read, compare and run string functions on
 local function isSafeString(v)
-	return type(v) == "string" and not isSecretValue(v) and canAccessValue(v)
+	return not isSecretValue(v) and canAccessValue(v) and SafeType(v) == "string"
 end
 
 local function safestr(v)
@@ -90,7 +88,7 @@ local function safestr(v)
 	if not canAccessValue(v) then
 		return "<inaccessible-string>"
 	end
-	if type(v) ~= "string" then
+	if SafeType(v) ~= "string" then
 		return ""
 	end
 	return v
@@ -208,7 +206,7 @@ end
 
 -- AFK/DND/GM/Guide/Newcomer flag in front of the player name
 function API.GetPFlag(specialFlag, zoneChannelID, channelIndex)
-	if type(specialFlag) ~= "string" or isSecretValue(specialFlag) or specialFlag == "" then
+	if not isSafeString(specialFlag) or specialFlag == "" then
 		return ""
 	end
 
@@ -258,8 +256,8 @@ end
 -- {skull} / {rt1} raid icons and {g1} group expressions, same as the default formatter.
 -- The C function accepts secret values, so this also works during chat lockdown.
 function API.ReplaceIconExpressions(msg, suppressRaidIcons, chatGroup)
-	if type(msg) ~= "string" then return msg end
 	local secret = isSecretValue(msg)
+	if not secret and SafeType(msg) ~= "string" then return msg end
 	if not secret and not string.find(msg, "{", 1, true) then
 		return msg
 	end
@@ -289,21 +287,27 @@ end
 
 -- Long runs of spaces are cut to 4 like the default UI. The C function accepts secret values.
 function API.RemoveExtraSpaces(msg)
-	if type(msg) ~= "string" then return msg end
+	local secret = isSecretValue(msg)
+	if not secret and SafeType(msg) ~= "string" then return msg end
 	local C_StringUtil = _G.C_StringUtil
 	if C_StringUtil and C_StringUtil.RemoveContiguousSpaces then
 		local ok, result = pcall(C_StringUtil.RemoveContiguousSpaces, msg, 4)
 		if ok and result then return result end
 		return msg
 	end
-	if isSecretValue(msg) then return msg end
+	if secret then return msg end
 	return (string.gsub(msg, "     +", "    "))
 end
 
 -- Other addons can decorate sender names through Blizzard's sender name filters.
 -- The registry itself skips filters that cannot read a secret name.
+-- Never called with a secret name: addon filters can't read secrets anyway, and the
+-- lockdown path stays out of Blizzard code.
 function API.ProcessSenderNameFilters(event, decoratedName, args)
 	if not (ChatFrameUtil and ChatFrameUtil.ProcessSenderNameFilters) or not args then
+		return decoratedName
+	end
+	if not isSafeString(decoratedName) then
 		return decoratedName
 	end
 	local ok, result = pcall(ChatFrameUtil.ProcessSenderNameFilters, event, decoratedName, unpack(args, 1, args.n))
@@ -315,8 +319,7 @@ end
 
 -- class, level (level only on clients that return it, it can be secret during lockdown)
 function API.GetClassAndLevelFromGUID(guid)
-	if type(guid) ~= "string" or not _G.GetPlayerInfoByGUID then return nil, nil end
-	if not isSecretValue(guid) and guid == "" then return nil, nil end
+	if not isSafeString(guid) or guid == "" or not _G.GetPlayerInfoByGUID then return nil, nil end
 	local ok, _, englishClass, _, _, _, _, _, level = pcall(_G.GetPlayerInfoByGUID, guid)
 	if not ok then return nil, nil end
 	return englishClass, level
@@ -325,6 +328,7 @@ end
 -- Same chat target the default UI uses for access IDs and dedicated windows
 function API.GetChatTarget(chatGroup, playerTarget, channelTarget)
 	if chatGroup == "CHANNEL" or chatGroup == "BN_CONVERSATION" then
+		if isSecretValue(channelTarget) then return "" end
 		return tostring(channelTarget or "")
 	elseif chatGroup == "WHISPER" or chatGroup == "BN_WHISPER" then
 		if not isSafeString(playerTarget) then
@@ -374,8 +378,9 @@ function API.ResolvePrefixedChannelName(channelArg)
 	if not isSafeString(channelArg) or channelArg == "" then return "" end
 	local resolver = (ChatFrameUtil and ChatFrameUtil.ResolvePrefixedChannelName) or _G.ChatFrame_ResolvePrefixedChannelName
 	if resolver then
+		-- the resolver reads community names, keep the plain name unless the result is a safe string
 		local ok, result = pcall(resolver, channelArg)
-		if ok and type(result) == "string" then return result end
+		if ok and isSafeString(result) then return result end
 	end
 	return channelArg
 end

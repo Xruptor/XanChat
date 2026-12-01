@@ -246,7 +246,7 @@ local function initUpdateCurrentPlayer()
 		addon.dbg("-->initUpdateCurrentPlayer: name="..addon.dbgSafeValue(name).." level="..addon.dbgSafeValue(level).." class="..addon.dbgSafeValue(classFile))
 	end
 
-	if name and level and level > 0 then
+	if name and not addon.isSecretValue(level) and type(level) == "number" and level > 0 then
 		addToPlayerList(guid, name, realm, level, classFile, nil, true)
 	end
 end
@@ -272,6 +272,9 @@ local function doRosterUpdate()
 			end
 
 			if playerName and not addon.isSecretValue(level) and type(level) == "number" and level > 0 then
+				if not classFile and addon.debugChat then
+					addon.dbg("-->doRosterUpdate: Adding player with class=0: "..addon.dbgSafeValue(playerName))
+				end
 				addToPlayerList(guid, playerName, playerServer, level, classFile or 0)
 			end
 		end
@@ -324,7 +327,8 @@ local function doGuildUpdate()
 	for i = 1, numMembers do
 		local name, _, _, level, _, _, _, _, online, _, class, _, _, _, _, _, guid = GetGuildRosterInfo(i)
 
-		if online and name then
+		-- roster info is read during lockdown too, only plain names are parsed
+		if online and addon.isSafeString(name) then
 			local playerName, playerServer = string.match(name, "([^%-]+)%-?(.*)")
 			if playerName and playerServer and playerServer ~= "" then
 				addToPlayerList(guid, playerName, playerServer, level, class, nil, true)

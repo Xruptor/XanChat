@@ -52,38 +52,6 @@ local function configureAlpha(frameName)
 	end
 end
 
--- Keeps the background at the user's alpha. Blizzard fades the background in on mouse over
--- and back to the window alpha afterwards, so both fades are cancelled right after they start.
-local function holdBackgroundAlpha(chatFrame)
-	local db = _G.XCHT_DB
-	if not db or not db.disableChatFrameFade or not chatFrame or not chatFrame.GetName then return end
-
-	local frameName = chatFrame:GetName()
-	if not frameName or not _G.CHAT_FRAME_TEXTURES then return end
-
-	local alpha = tonumber(db.userChatAlpha) or _G.DEFAULT_CHATFRAME_ALPHA or 0.25
-	for i = 1, #_G.CHAT_FRAME_TEXTURES do
-		local object = _G[frameName.._G.CHAT_FRAME_TEXTURES[i]]
-		if object then
-			if _G.UIFrameFadeRemoveFrame then
-				_G.UIFrameFadeRemoveFrame(object)
-			end
-			object:SetAlpha(alpha)
-		end
-	end
-end
-
-local function installFadeHooks()
-	if addon._fadeHooksInstalled then return end
-	if _G.FCF_FadeInChatFrame then
-		hooksecurefunc("FCF_FadeInChatFrame", holdBackgroundAlpha)
-	end
-	if _G.FCF_FadeOutChatFrame then
-		hooksecurefunc("FCF_FadeOutChatFrame", holdBackgroundAlpha)
-	end
-	addon._fadeHooksInstalled = true
-end
-
 -- Configure text fading on a chat frame
 local function configureFading(frame)
 	if _G.XCHT_DB and _G.XCHT_DB.enableChatTextFade then
@@ -366,4 +334,3 @@ addon.setupChatFrame = setupChatFrame
 addon.setupAllChatFrames = setupAllChatFrames
 addon.setupTemporaryFrames = setupTemporaryFrames
 addon.scrollChat = scrollChat
-addon.installFadeHooks = installFadeHooks

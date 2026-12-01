@@ -99,7 +99,8 @@ local function installUrlCopyHook()
 	local originalSetHyperlink = addon._origItemRefTooltipSetHyperlink
 
 	_G.ItemRefTooltip.SetHyperlink = function(self, link, ...)
-		if type(link) == "string" and string.sub(link, 1, 4) == "url:" then
+		-- links clicked in lockdown lines can be secret, those go straight to the original
+		if addon.isSafeString(link) and string.sub(link, 1, 4) == "url:" then
 			local url = string.sub(link, 5)
 			local dialog = _G.StaticPopup_Show("XANCHAT_LINKME")
 			if dialog then

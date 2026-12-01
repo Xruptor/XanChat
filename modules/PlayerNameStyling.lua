@@ -148,14 +148,12 @@ local function getColoredLevel(level)
 	return wrapInColor(tostring(level), difficultyColor.r, difficultyColor.g, difficultyColor.b)
 end
 
-local function str(v)
-	if v == nil then return "" end
-	return tostring(v)
-end
-
 -- ============================================================================
 -- PLAYER LINK GENERATION
 -- ============================================================================
+-- Link parts can be secret during lockdown (sender, chat target, bnSenderID).
+-- string.format accepts secret values from tainted code, tostring and comparisons do not,
+-- so every part goes through format with an "or" default and is never compared.
 
 local function createPlayerLink(m, linkTarget, displayText)
 	if not linkTarget or not displayText then return nil end
@@ -163,36 +161,43 @@ local function createPlayerLink(m, linkTarget, displayText)
 	local chatType = m.chat_type or ""
 
 	if chatType == "ACHIEVEMENT" or chatType == "GUILD_ACHIEVEMENT" then
-		return "|Hplayer:"..linkTarget.."|h["..displayText.."]|h"
+		return string.format("|Hplayer:%s|h[%s]|h", linkTarget, displayText)
 	end
 
 	if chatType == "COMMUNITIES_CHANNEL" then
-		local bnetID = m.arg13
-		local isBattleNetCommunity = bnetID ~= nil and (addon.isSecretValue(bnetID) or bnetID ~= 0)
+		-- the community line info is secret during lockdown and cannot be indexed
 		local C_Club = _G.C_Club
 		local messageInfo, clubId, streamId
 		if C_Club and C_Club.GetInfoFromLastCommunityChatLine then
 			messageInfo, clubId, streamId = C_Club.GetInfoFromLastCommunityChatLine()
 		end
-
-		if messageInfo and messageInfo.messageId then
-			local epoch, position = messageInfo.messageId.epoch, messageInfo.messageId.position
-			if isBattleNetCommunity then
-				return "|HBNplayerCommunity:"..linkTarget..":"..str(bnetID)..":"..str(clubId)..":"..str(streamId)..":"..str(epoch)..":"..str(position).."|h["..displayText.."]|h"
-			end
-			return "|HplayerCommunity:"..linkTarget..":"..str(clubId)..":"..str(streamId)..":"..str(epoch)..":"..str(position).."|h["..displayText.."]|h"
+		if not messageInfo or addon.isSecretValue(messageInfo) or (_G.canaccesstable and not _G.canaccesstable(messageInfo)) then
+			return "[" .. displayText .. "]"
 		end
-		return "["..displayText.."]"
+
+		local messageId = messageInfo.messageId
+		if not messageId or addon.isSecretValue(messageId) or (_G.canaccesstable and not _G.canaccesstable(messageId)) then
+			return "[" .. displayText .. "]"
+		end
+
+		local bnetID = m.arg13
+		local isBattleNetCommunity = addon.isSecretValue(bnetID) or (bnetID ~= nil and bnetID ~= 0)
+		if isBattleNetCommunity then
+			return string.format("|HBNplayerCommunity:%s:%s:%s:%s:%s:%s|h[%s]|h",
+				linkTarget, bnetID, clubId or "", streamId or "", messageId.epoch or "", messageId.position or "", displayText)
+		end
+		return string.format("|HplayerCommunity:%s:%s:%s:%s:%s|h[%s]|h",
+			linkTarget, clubId or "", streamId or "", messageId.epoch or "", messageId.position or "", displayText)
 	end
 
 	if chatType == "BN_WHISPER" or chatType == "BN_WHISPER_INFORM" or chatType == "BN_CONVERSATION" then
 		if m.arg13 then
-			return "|HBNplayer:"..linkTarget..":"..str(m.arg13)..":"..str(m.LINE_ID)..":"..str(m.CHATGROUP)..":"..str(m.chat_target).."|h["..displayText.."]|h"
+			return string.format("|HBNplayer:%s:%s:%s:%s:%s|h[%s]|h", linkTarget, m.arg13, m.LINE_ID or 0, m.CHATGROUP or 0, m.chat_target or "", displayText)
 		end
-		return "["..displayText.."]"
+		return "[" .. displayText .. "]"
 	end
 
-	return "|Hplayer:"..linkTarget..":"..str(m.LINE_ID)..":"..str(m.CHATGROUP)..":"..str(m.chat_target).."|h["..displayText.."]|h"
+	return string.format("|Hplayer:%s:%s:%s:%s|h[%s]|h", linkTarget, m.LINE_ID or 0, m.CHATGROUP or 0, m.chat_target or "", displayText)
 end
 
 -- ============================================================================
@@ -204,6 +209,9 @@ local function StylePlayerSection(m)
 
 	local chatType = m.chat_type or ""
 	if shouldSkipStyling(chatType) then
+		if addon.debugChat then
+			addon.dbg("StylePlayerSection: skipping special event: "..addon.dbgSafeValue(chatType))
+		end
 		return
 	end
 
@@ -229,14 +237,23 @@ local function StylePlayerSection(m)
 	local playerInfo
 	if not isSecret and addon.getPlayerInfo then
 		playerInfo = addon.getPlayerInfo(m.player_guid, m.player_name_with_realm, playerName, m.server_name)
+		if debugging then
+			addon.dbg("-->player list lookup: guid="..addon.dbgSafeValue(m.player_guid).." found="..tostring(playerInfo and "yes" or "no"))
+		end
 	end
 
 	local playerClass = m.player_class
 	local coloredPlayerName = playerName
 
-	if isSecret then
+	-- the name can come back plain from the chat line lookup while the class from the
+	-- guid lookup is secret, a secret class is only ever passed to C_ClassColor
+	if isSecret or addon.isSecretValue(playerClass) then
+		-- secret fallback: class from the guid, GetPlayerInfoByGUID accepts secret guids
 		if not playerClass and m.player_guid and _G.GetPlayerInfoByGUID then
 			playerClass = select(2, _G.GetPlayerInfoByGUID(m.player_guid))
+		end
+		if debugging then
+			addon.dbg("StylePlayerSection: secret fallback guid="..addon.dbgSafeValue(m.player_guid).." class="..addon.dbgSafeValue(playerClass))
 		end
 		if playerClass and _G.C_ClassColor then
 			local classColor = _G.C_ClassColor.GetClassColor(playerClass)
@@ -260,6 +277,9 @@ local function StylePlayerSection(m)
 			if colorMatch then
 				coloredPlayerName = "|cff"..colorMatch..playerName.."|r"
 				colorApplied = true
+				if debugging then
+					addon.dbg("StylePlayerSection: Extracted class color from Blizzard output extractedColor="..colorMatch.." coloredPlayerName="..addon.dbgSafeValue(coloredPlayerName))
+				end
 			end
 		end
 
@@ -290,7 +310,9 @@ local function StylePlayerSection(m)
 		end
 	end
 	displayText = addTimeRunningIcon(m.player_guid, displayText, isSecret)
-	displayText = addon.API.ProcessSenderNameFilters(m.EVENT, displayText, m.ARGS)
+	if not isSecret then
+		displayText = addon.API.ProcessSenderNameFilters(m.EVENT, displayText, m.ARGS)
+	end
 
 	-- Ambiguate cannot be called on secret values
 	local linkTarget = m.sender_name
@@ -302,12 +324,14 @@ local function StylePlayerSection(m)
 	if playerLink then
 		m.player_link = playerLink
 		m.styled_player_name = playerLink
+		if debugging then
+			addon.dbg("-->clickable player_link created: "..addon.dbgSafeValue(playerLink).." isSecret="..tostring(isSecret))
+		end
 	else
 		m.styled_player_name = "["..displayText.."]"
-	end
-
-	if debugging then
-		addon.dbg("StylePlayerSection: styled="..addon.dbgSafeValue(m.styled_player_name))
+		if debugging then
+			addon.dbg("-->stylized_player_name (non-clickable): "..addon.dbgSafeValue(m.styled_player_name))
+		end
 	end
 end
 

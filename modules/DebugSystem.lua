@@ -95,6 +95,13 @@ local function safeValue(v, depth)
 	end
 
 	if t == "table" then
+		-- secret tables (discordInfo, community line info) cannot be indexed or iterated
+		if addon.isSecretValue and addon.isSecretValue(v) then
+			return "<secret-table>"
+		end
+		if _G.canaccesstable and not _G.canaccesstable(v) then
+			return "<inaccessible-table>"
+		end
 		if v.GetObjectType then
 			local name = v.GetName and v:GetName()
 			return name and "<Frame:"..name..">" or "<Frame:anonymous>"
@@ -144,6 +151,7 @@ local function safeSub(v, startPos, length)
 end
 
 local function safeBool(v)
+	if addon.isSecretValue and addon.isSecretValue(v) then return "<secret-boolean>" end
 	if v == true then return "true" end
 	if v == false then return "false" end
 	return safeValue(v)

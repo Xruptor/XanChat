@@ -35,6 +35,7 @@ local function RegisterPattern(pattern, owner)
 	pattern.owner = owner
 	pattern.idx = idx
 
+	if addon.debugChat then addon.dbg("RegisterPattern: idx="..idx) end
 	return idx
 end
 
@@ -83,7 +84,11 @@ local function MatchPatterns(m, ptype)
 	local text = m.message_text or ""
 
 	-- secret values cannot be pattern matched
-	if not addon.isSafeString(text) or text == "" then
+	if not addon.isSafeString(text) then
+		if addon.debugChat then addon.dbg("MatchPatterns: secret value, returning") end
+		return text
+	end
+	if text == "" then
 		return text
 	end
 
@@ -115,6 +120,7 @@ local function ReplaceMatches(m, ptype)
 	local text = m.message_text or ""
 
 	if not addon.isSafeString(text) then
+		if addon.debugChat then addon.dbg("ReplaceMatches: secret value, returning") end
 		return text
 	end
 
@@ -129,10 +135,13 @@ local function ReplaceMatches(m, ptype)
 		if match then
 			text = string.gsub(text, token, (string.gsub(match, "%%", "%%%%")))
 			mt[token] = nil
+		elseif addon.debugChat then
+			addon.dbg("ReplaceMatches: token not found: "..token)
 		end
 	end
 	tokenCount = 0
 
+	if addon.debugChat then addon.dbg("ReplaceMatches: result="..addon.dbgSafeValue(text)) end
 	return text
 end
 

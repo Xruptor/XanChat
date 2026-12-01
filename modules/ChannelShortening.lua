@@ -80,6 +80,9 @@ local shortNameCache = {}
 local function lookupShortChannelName(fullName, channelNum, zoneChannelID)
 	local zoneKey = type(zoneChannelID) == "number" and not addon.isSecretValue(zoneChannelID) and ZONE_CHANNEL_SHORT_KEYS[zoneChannelID]
 	if zoneKey then
+		if addon.debugChat then
+			addon.dbg("lookupShortChannelName: zone channel id="..tostring(zoneChannelID).." mapped to '"..tostring(L[zoneKey] or ZONE_CHANNEL_SHORT_DEFAULTS[zoneKey]).."'")
+		end
 		return L[zoneKey] or ZONE_CHANNEL_SHORT_DEFAULTS[zoneKey]
 	end
 
@@ -113,6 +116,9 @@ local function lookupShortChannelName(fullName, channelNum, zoneChannelID)
 			local key = entry.normalized
 			if key and #key >= 4 and string.sub(normalized, 1, #key) == key then
 				result = entry.short
+				if addon.debugChat then
+					addon.dbg("lookupShortChannelName: fallback lookup mapped to '"..tostring(result).."'")
+				end
 				break
 			end
 		end
@@ -179,7 +185,16 @@ local function getChannelDisplayName(m)
 	if fullName == "" then return "" end
 
 	if useShortNames() then
-		return lookupShortChannelName(fullName, m.channel_number, m.zone_channel_id) or fullName
+		local shortName = lookupShortChannelName(fullName, m.channel_number, m.zone_channel_id)
+		if addon.debugChat then
+			local lockdown = _G.C_ChatInfo and _G.C_ChatInfo.InChatMessagingLockdown and _G.C_ChatInfo.InChatMessagingLockdown()
+			if shortName then
+				addon.dbg("getChannelDisplayName: '"..fullName.."' -> '"..shortName.."' lockdown="..tostring(lockdown))
+			else
+				addon.dbg("getChannelDisplayName: no match for '"..fullName.."', returning original lockdown="..tostring(lockdown))
+			end
+		end
+		return shortName or fullName
 	end
 	return fullName
 end
@@ -207,10 +222,20 @@ local function applyShortChannelNamesToSections(m)
 		m.channel_name = getChannelDisplayName(m)
 	end
 
-	if not useShortNames() or not channelNum or channelNum == "" then return end
+	if not useShortNames() or not channelNum or channelNum == "" then
+		if addon.debugChat then
+			addon.dbg("applyShortChannelNamesToSections: shortNames disabled or no channel")
+		end
+		return
+	end
 
 	local output = m.OUTPUT
-	if not addon.isSafeString(output) or output == "" then return end
+	if not addon.isSafeString(output) or output == "" then
+		if addon.debugChat then
+			addon.dbg("applyShortChannelNamesToSections: no OUTPUT to process")
+		end
+		return
+	end
 
 	local shortName = lookupShortChannelName(m.channel_full_name, channelNum, m.zone_channel_id)
 	if not shortName then return end
@@ -219,13 +244,10 @@ local function applyShortChannelNamesToSections(m)
 	local newOutput, count = string.gsub(output, "%["..channelNum.."%. [^%]]*%]", replacement, 1)
 	if count > 0 then
 		m.OUTPUT = newOutput
+		if addon.debugChat then
+			addon.dbg("applyShortChannelNamesToSections: replaced bracket with '"..replacement.."'")
+		end
 	end
-end
-
--- Kept for the lockdown path and older callers: display name for the channel
-local function getShortChannelPatternOnLockdown(m)
-	if not m then return "" end
-	return getChannelDisplayName(m)
 end
 
 -- ============================================================================
@@ -237,4 +259,3 @@ addon.lookupShortChannelName = lookupShortChannelName
 addon.getChannelDisplayName = getChannelDisplayName
 addon.buildChannelPrefix = buildChannelPrefix
 addon.applyShortChannelNamesToSections = applyShortChannelNamesToSections
-addon.getShortChannelPatternOnLockdown = getShortChannelPatternOnLockdown
