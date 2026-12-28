@@ -192,3 +192,4 @@ L.MoveSocialButtonOff = "xanChat: Mover social e alertas para baixo. [|cFF99CC33
 L.MoveSocialButtonInfo = "Mover o botão social e o quadro de alertas para baixo."
 
 L.PageLimitText = "Páginas recentes de chat para exibir em Copiar chat. |cFF99CC33(0 sem limite)|r"
+L.KeepUnsentChatText = "Manter o texto não enviado ao clicar fora da caixa de bate-papo. |cFF99CC33(Esc ou enviar apaga o texto)|r"

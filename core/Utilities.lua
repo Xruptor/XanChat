@@ -401,6 +401,7 @@ local ARG1_ONLY_TYPES = {
 	TARGETICONS = true,
 	BN_WHISPER_PLAYER_OFFLINE = true,
 	LOOT = true,
+	COLLECTED_APPEARANCE = true,
 }
 
 local function isArg1OnlyType(chatType)

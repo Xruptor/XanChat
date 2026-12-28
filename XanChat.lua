@@ -448,15 +448,48 @@ local function identityFormatter(text)
 	return text
 end
 
--- function the chat frame keeps to rebuild the line when a censored message is revealed.
--- Only used on the non-secret path, the prefix is a plain string there.
-local function createFormatter(prefix)
-	if isSafeString(prefix) and prefix ~= "" then
-		return function(text)
-			return prefix..(text or "")
-		end
+-- Streamer mode masking of whisper/party/raid text (live 12.1.7+), plain text only
+local function maskMessageText(chatType, text, senderGUID, frame)
+	local ChatFrameUtil = _G.ChatFrameUtil
+	if not (ChatFrameUtil and ChatFrameUtil.GetMaskedMessageDisplayText) or not isSafeString(text) then
+		return text
 	end
-	return identityFormatter
+	if not isSafeString(senderGUID) then
+		senderGUID = nil
+	end
+	local ok, masked = pcall(ChatFrameUtil.GetMaskedMessageDisplayText, chatType, text, senderGUID, frame)
+	if ok and isSafeString(masked) then
+		return masked
+	end
+	return text
+end
+
+-- Function the chat frame keeps with the line. Blizzard calls it as (msg, refreshSenderName, maskFrame):
+-- msg is the revealed text of a censored line, or nil when Blizzard rebuilds the line, which it does
+-- on every dock/undock and masking change (live 12.1.7+). Returning nil keeps the line as it is.
+-- Only used on the non-secret path, so everything captured here is plain.
+local function createFormatter(frame, m, prefix, post)
+	if not isSafeString(prefix) or prefix == "" then
+		return identityFormatter
+	end
+	local chatType, messageText, senderGUID = m.CHATTYPE, m.message_text, m.player_guid
+	if not isSafeString(messageText) then
+		messageText = nil
+	end
+	if not isSafeString(post) then
+		post = ""
+	end
+	return function(text, _, maskFrame)
+		text = text or messageText
+		if not text then
+			return nil
+		end
+		-- the revealed text comes from C_ChatInfo.GetChatLineText, secret during lockdown
+		if isSecretValue(text) then
+			return prefix..text..post
+		end
+		return prefix..maskMessageText(chatType, text, senderGUID, maskFrame or frame)..post
+	end
 end
 
 -- normal path only: eventArgs is kept by the frame for censored line reveal and text to speech
@@ -804,7 +837,7 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	else
 		if m.FORMAT_KIND == "PLAYER" then
 			prefix = addon.BuildMessagePrefix(m)
-			textToDisplay = pre..prefix..(m.message_text or "")..post
+			textToDisplay = pre..prefix..maskMessageText(m.CHATTYPE, m.message_text or "", m.player_guid, this)..post
 		else
 			textToDisplay = pre..addon.FormatChatMessage(m)..post
 		end
@@ -833,7 +866,7 @@ function addon:ChatFrame_MessageEventHandler(this, event, ...)
 	local isCensored = type(lineID) == "number" and C_ChatInfo and C_ChatInfo.IsChatLineCensored and C_ChatInfo.IsChatLineCensored(lineID)
 	local visibleText = isCensored and (arg1 or "") or textToDisplay
 
-	addLine(this, visibleText, outR, outG, outB, outID, m, event, m.ARGS, createFormatter(pre..prefix))
+	addLine(this, visibleText, outR, outG, outB, outID, m, event, m.ARGS, createFormatter(this, m, pre..prefix, post))
 
 	if addon.fireCallback and hasCallbacks(FRAME_EVENTS.POST_ADDMESSAGE) then
 		addon.fireCallback(FRAME_EVENTS.POST_ADDMESSAGE, m, this, resolvedEvent, textToDisplay, outR, outG, outB, outID)
@@ -875,6 +908,7 @@ local DEFAULTS = {
 	enableOutWhisperColor = false,
 	outWhisperColor = "FFF2307C",
 	disableChatEnterLeaveNotice = false,
+	keepUnsentChatText = true,
 	hideChatMenuButton = false,
 	moveSocialButtonToBottom = false,
 	hideSideButtonBars = false,

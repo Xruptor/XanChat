@@ -193,3 +193,4 @@ L.MoveSocialButtonOff = "xanChat: Move Social and Toast Alert Frame to the botto
 L.MoveSocialButtonInfo = "Move the social button and toast alert frame to the bottom."
 
 L.PageLimitText = "Recent chat pages to display in Copy Chat. |cFF99CC33(0 for no limit)|r"
+L.KeepUnsentChatText = "Keep unsent chat text when you click away from the chat box. |cFF99CC33(Escape or sending clears it)|r"

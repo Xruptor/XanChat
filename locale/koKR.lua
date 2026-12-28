@@ -192,3 +192,4 @@ L.MoveSocialButtonOff = "xanChat: 소셜/알림 프레임 아래로 이동. [|cF
 L.MoveSocialButtonInfo = "소셜 버튼과 알림 프레임을 아래로 이동합니다."
 
 L.PageLimitText = "복사 채팅에 표시할 최근 채팅 페이지 수. |cFF99CC33(0은 제한 없음)|r"
+L.KeepUnsentChatText = "채팅 입력창 밖을 클릭해도 보내지 않은 글을 유지합니다. |cFF99CC33(Esc 또는 전송 시 지워짐)|r"

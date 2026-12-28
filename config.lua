@@ -501,6 +501,18 @@ function configFrame:EnableConfig()
 	addConfigEntry(addon.additionalSettings.name, btnPlayerChatStyle, 20, -30)
 	addon.additionalSettings.btnPlayerChatStyle = btnPlayerChatStyle
 
+	-- Keep unsent chat text
+	local btnKeepUnsentChatText = createCheckbutton(addon.additionalSettings, L.KeepUnsentChatText)
+	bindToggle(btnKeepUnsentChatText, "keepUnsentChatText", {
+		onToggle = function(enabled)
+			if not enabled and addon.ClearEditBoxDrafts then
+				addon.ClearEditBoxDrafts()
+			end
+		end,
+	})
+	addConfigEntry(addon.additionalSettings.name, btnKeepUnsentChatText, 20, -30)
+	addon.additionalSettings.btnKeepUnsentChatText = btnKeepUnsentChatText
+
 	-- Page Limit slider
 	local sliderPageLimit = createSlider(addon.additionalSettings, L.PageLimitText, 0, 20)
 	sliderPageLimit:SetScript("OnShow", function()

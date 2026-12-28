@@ -192,3 +192,4 @@ L.MoveSocialButtonOff = "xanChat: 將社交與提示框移到底部。 [|cFF99CC
 L.MoveSocialButtonInfo = "將社交按鈕與提示框移到底部。"
 
 L.PageLimitText = "在複製聊天中顯示的最近聊天頁數。 |cFF99CC33(0 為不限制)|r"
+L.KeepUnsentChatText = "點擊聊天輸入框外時保留未送出的文字。|cFF99CC33（按 Esc 或送出後清除）|r"

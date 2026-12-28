@@ -193,3 +193,4 @@ L.MoveSocialButtonOff = "xanChat: Schaltfläche für die Kontakte ist jetzt [|cF
 L.MoveSocialButtonInfo = "Schaltfläche für die Kontakte unterhalb des Chat-Fensters anzeigen."
 
 L.PageLimitText = "Anzahl der letzten Chat-Seiten in Chat-Kopie. |cFF99CC33(0 ohne Limit)|r"
+L.KeepUnsentChatText = "Nicht gesendeten Chattext behalten, wenn du aus dem Chatfeld klickst. |cFF99CC33(Escape oder Senden löscht ihn)|r"

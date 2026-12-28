@@ -116,6 +116,7 @@ local SKIP_STYLING_EVENTS = {
 	CURRENCY = true,
 	SKILL = true,
 	TARGETICONS = true,
+	COLLECTED_APPEARANCE = true,
 }
 
 local function shouldSkipStyling(chatType)

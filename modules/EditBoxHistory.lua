@@ -102,8 +102,175 @@ local function clearEditBoxHistory(editBox)
 	editBox.historyIndex = 0
 end
 
+-- ============================================================================
+-- UNSENT TEXT
+-- ============================================================================
+-- Blizzard empties the edit box when it loses focus (IM style) or opens it blank again
+-- (classic style), so text typed but not sent is lost. It is kept per edit box and put
+-- back the next time the box opens empty. Escape or sending a line drops it.
+-- Only the box text is ever set: the chat type and targets are read, never written.
+
+local drafts = setmetatable({}, { __mode = "k" })
+local pendingRestore = setmetatable({}, { __mode = "k" })
+local draftHooked = setmetatable({}, { __mode = "k" })
+
+-- commands that put the text back on the chat type it was typed in
+local CHAT_TYPE_COMMANDS = {
+	SAY = "/s ",
+	YELL = "/y ",
+	EMOTE = "/e ",
+	PARTY = "/p ",
+	RAID = "/ra ",
+	RAID_WARNING = "/rw ",
+	INSTANCE_CHAT = "/i ",
+	GUILD = "/g ",
+	OFFICER = "/o ",
+}
+
+local function getEditBoxAttribute(editBox, key)
+	if not editBox.GetAttribute then return nil end
+	local value = editBox:GetAttribute(key)
+	if addon.isSecretValue(value) then return nil end
+	return value
+end
+
+local function getEditBoxText(editBox)
+	local text = editBox:GetText()
+	if not addon.isSafeString(text) then return nil end
+	return text
+end
+
+local function keepDrafts()
+	return _G.XCHT_DB and _G.XCHT_DB.keepUnsentChatText
+end
+
+local function saveDraft(editBox)
+	if not keepDrafts() then
+		drafts[editBox] = nil
+		return
+	end
+
+	local text = getEditBoxText(editBox)
+	if not text or not string.find(text, "%S") or isProtectedLine(text) then
+		drafts[editBox] = nil
+		return
+	end
+
+	local draft = drafts[editBox]
+	if not draft then
+		draft = {}
+		drafts[editBox] = draft
+	end
+	draft.text = text
+	draft.chatType = getEditBoxAttribute(editBox, "chatType")
+	draft.tellTarget = getEditBoxAttribute(editBox, "tellTarget")
+	draft.channelTarget = getEditBoxAttribute(editBox, "channelTarget")
+end
+
+-- the text to put back, with a command in front when the box is now on another chat type
+local function getDraftText(editBox, draft)
+	local text = draft.text
+	if string.sub(text, 1, 1) == "/" then
+		return text
+	end
+
+	local chatType = draft.chatType
+	if chatType == getEditBoxAttribute(editBox, "chatType")
+		and draft.tellTarget == getEditBoxAttribute(editBox, "tellTarget")
+		and draft.channelTarget == getEditBoxAttribute(editBox, "channelTarget") then
+		return text
+	end
+
+	if chatType == "WHISPER" or chatType == "BN_WHISPER" then
+		local target = draft.tellTarget
+		if type(target) == "string" and target ~= "" then
+			return "/w "..target.." "..text
+		end
+		return nil
+	end
+
+	if chatType == "CHANNEL" then
+		local channelNum = draft.channelTarget and _G.GetChannelName and _G.GetChannelName(draft.channelTarget)
+		if type(channelNum) == "number" and not addon.isSecretValue(channelNum) and channelNum > 0 then
+			return "/"..channelNum.." "..text
+		end
+		return nil
+	end
+
+	local command = CHAT_TYPE_COMMANDS[chatType]
+	if command then
+		return command..text
+	end
+	return nil
+end
+
+local function restoreDraft(editBox)
+	local draft = drafts[editBox]
+	if not draft or not keepDrafts() then return end
+
+	local text = getDraftText(editBox, draft)
+	if not text then return end
+
+	pendingRestore[editBox] = nil
+	editBox:SetText(text)
+	if editBox.SetCursorPosition then
+		editBox:SetCursorPosition(#text)
+	end
+end
+
+local function dropDraft(editBox)
+	drafts[editBox] = nil
+	pendingRestore[editBox] = nil
+end
+
+local function onDraftTextChanged(editBox, userInput)
+	if userInput then
+		pendingRestore[editBox] = nil
+		saveDraft(editBox)
+		return
+	end
+
+	-- OpenChat("") blanks the box one update later, from OnUpdate while setText is still 1
+	if pendingRestore[editBox] and editBox.setText == 1 then
+		pendingRestore[editBox] = nil
+		if getEditBoxText(editBox) == "" then
+			restoreDraft(editBox)
+		end
+	end
+end
+
+local function onDraftFocusGained(editBox)
+	if not drafts[editBox] or not keepDrafts() then return end
+
+	if getEditBoxText(editBox) == "" then
+		restoreDraft(editBox)
+	end
+	-- an OpenChat in progress applies its text on the next update, see onDraftTextChanged
+	pendingRestore[editBox] = true
+end
+
+local function onDraftFocusLost(editBox)
+	pendingRestore[editBox] = nil
+end
+
+local function setupEditBoxDraft(editBox)
+	if not editBox or draftHooked[editBox] or not editBox.HookScript then return end
+
+	editBox:HookScript("OnTextChanged", onDraftTextChanged)
+	editBox:HookScript("OnEditFocusGained", onDraftFocusGained)
+	editBox:HookScript("OnEditFocusLost", onDraftFocusLost)
+	editBox:HookScript("OnEscapePressed", dropDraft)
+	if editBox.AddHistoryLine then
+		hooksecurefunc(editBox, "AddHistoryLine", dropDraft)
+	end
+
+	draftHooked[editBox] = true
+end
+
 local function setupEditBoxHistory(editBox)
-	if not editBox or editBox.xanChatHistoryHooked then return end
+	if not editBox then return end
+	setupEditBoxDraft(editBox)
+	if editBox.xanChatHistoryHooked then return end
 
 	local lines = getHistory(editBox)
 	if not lines then return end
@@ -134,3 +301,7 @@ addon.OnArrowPressed = onArrowPressed
 addon.AddEditBoxHistoryLine = addEditBoxHistoryLine
 addon.ClearEditBoxHistory = clearEditBoxHistory
 addon.SetupEditBoxHistory = setupEditBoxHistory
+addon.ClearEditBoxDrafts = function()
+	wipe(drafts)
+	wipe(pendingRestore)
+end
