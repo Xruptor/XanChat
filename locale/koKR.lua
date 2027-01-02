@@ -193,3 +193,10 @@ L.MoveSocialButtonInfo = "소셜 버튼과 알림 프레임을 아래로 이동�
 
 L.PageLimitText = "복사 채팅에 표시할 최근 채팅 페이지 수. |cFF99CC33(0은 제한 없음)|r"
 L.KeepUnsentChatText = "채팅 입력창 밖을 클릭해도 보내지 않은 글을 유지합니다. |cFF99CC33(Esc 또는 전송 시 지워짐)|r"
+L.MoveSocialDragInfo = "소셜 버튼 이동: |cFF99CC33Shift|r를 누른 채 원하는 곳으로 드래그하세요."
+L.MoveSocialDragOn = "xanChat: Shift + 드래그로 소셜 버튼 이동 [|cFF99CC33켜짐|r]"
+L.MoveSocialDragOff = "xanChat: Shift + 드래그로 소셜 버튼 이동 [|cFF99CC33꺼짐|r]"
+L.ResetSocialButton = "소셜 버튼 위치 초기화"
+L.SocialButtonMoved = "xanChat: 소셜 버튼을 옮겼습니다. xanChat 설정의 \"소셜 버튼 위치 초기화\"로 되돌릴 수 있습니다."
+L.SocialButtonReset = "xanChat: 소셜 버튼이 기본 위치로 돌아갔습니다."
+L.SocialButtonDragHint = "xanChat: 소셜 버튼을 옮기려면 |cFF99CC33Shift|r를 누른 채 드래그하세요."

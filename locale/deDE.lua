@@ -194,3 +194,10 @@ L.MoveSocialButtonInfo = "Schaltfläche für die Kontakte unterhalb des Chat-Fen
 
 L.PageLimitText = "Anzahl der letzten Chat-Seiten in Chat-Kopie. |cFF99CC33(0 ohne Limit)|r"
 L.KeepUnsentChatText = "Nicht gesendeten Chattext behalten, wenn du aus dem Chatfeld klickst. |cFF99CC33(Escape oder Senden löscht ihn)|r"
+L.MoveSocialDragInfo = "Schaltfläche für die Kontakte verschieben: |cFF99CC33Umschalt|r gedrückt halten und beliebig ziehen."
+L.MoveSocialDragOn = "xanChat: Umschalt + Ziehen verschiebt die Schaltfläche für die Kontakte [|cFF99CC33AN|r]"
+L.MoveSocialDragOff = "xanChat: Umschalt + Ziehen verschiebt die Schaltfläche für die Kontakte [|cFF99CC33AUS|r]"
+L.ResetSocialButton = "Kontakte-Schaltfläche zurücksetzen"
+L.SocialButtonMoved = "xanChat: Schaltfläche für die Kontakte verschoben. Mit \"Kontakte-Schaltfläche zurücksetzen\" in den xanChat-Optionen kommt sie an ihren Platz zurück."
+L.SocialButtonReset = "xanChat: Die Schaltfläche für die Kontakte ist wieder an ihrer Standardposition."
+L.SocialButtonDragHint = "xanChat: Halte beim Ziehen |cFF99CC33Umschalt|r gedrückt, um die Schaltfläche für die Kontakte zu verschieben."

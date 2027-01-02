@@ -194,3 +194,10 @@ L.MoveSocialButtonInfo = "Move the social button and toast alert frame to the bo
 
 L.PageLimitText = "Recent chat pages to display in Copy Chat. |cFF99CC33(0 for no limit)|r"
 L.KeepUnsentChatText = "Keep unsent chat text when you click away from the chat box. |cFF99CC33(Escape or sending clears it)|r"
+L.MoveSocialDragInfo = "Move the social button: hold |cFF99CC33Shift|r and drag it anywhere."
+L.MoveSocialDragOn = "xanChat: Shift + drag to move the social button [|cFF99CC33ON|r]"
+L.MoveSocialDragOff = "xanChat: Shift + drag to move the social button [|cFF99CC33OFF|r]"
+L.ResetSocialButton = "Reset social button position"
+L.SocialButtonMoved = "xanChat: Social button moved. Use \"Reset social button position\" in the xanChat options to put it back."
+L.SocialButtonReset = "xanChat: Social button is back in its default position."
+L.SocialButtonDragHint = "xanChat: Hold |cFF99CC33Shift|r while dragging to move the social button."

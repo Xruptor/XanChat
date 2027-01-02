@@ -513,6 +513,24 @@ function configFrame:EnableConfig()
 	addConfigEntry(addon.additionalSettings.name, btnKeepUnsentChatText, 20, -30)
 	addon.additionalSettings.btnKeepUnsentChatText = btnKeepUnsentChatText
 
+	-- Move the social button (Shift + drag)
+	local btnMoveSocialButtonDrag = createCheckbutton(addon.additionalSettings, L.MoveSocialDragInfo)
+	bindToggle(btnMoveSocialButtonDrag, "moveSocialButton", {
+		messageOn = L.MoveSocialDragOn,
+		messageOff = L.MoveSocialDragOff,
+	})
+	addConfigEntry(addon.additionalSettings.name, btnMoveSocialButtonDrag, 20, -30)
+	addon.additionalSettings.btnMoveSocialButtonDrag = btnMoveSocialButtonDrag
+
+	local btnResetSocialButton = createButton(addon.additionalSettings, L.ResetSocialButton)
+	btnResetSocialButton:SetScript("OnClick", function()
+		if addon.ResetSocialButtonPosition then
+			addon.ResetSocialButtonPosition()
+		end
+	end)
+	addConfigEntry(addon.additionalSettings.name, btnResetSocialButton, 45, -28)
+	addon.additionalSettings.btnResetSocialButton = btnResetSocialButton
+
 	-- Page Limit slider
 	local sliderPageLimit = createSlider(addon.additionalSettings, L.PageLimitText, 0, 20)
 	sliderPageLimit:SetScript("OnShow", function()

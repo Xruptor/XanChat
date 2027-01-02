@@ -193,3 +193,10 @@ L.MoveSocialButtonInfo = "Déplacer le bouton social et le cadre d'alerte en bas
 
 L.PageLimitText = "Pages de chat récentes à afficher dans Copie de chat. |cFF99CC33(0 sans limite)|r"
 L.KeepUnsentChatText = "Conserver le texte non envoyé quand vous cliquez hors de la zone de saisie. |cFF99CC33(Échap ou l'envoi l'efface)|r"
+L.MoveSocialDragInfo = "Déplacer le bouton social : maintenez |cFF99CC33Maj|r et faites-le glisser où vous voulez."
+L.MoveSocialDragOn = "xanChat : Maj + glisser pour déplacer le bouton social [|cFF99CC33ACTIVÉ|r]"
+L.MoveSocialDragOff = "xanChat : Maj + glisser pour déplacer le bouton social [|cFF99CC33DÉSACTIVÉ|r]"
+L.ResetSocialButton = "Réinitialiser la position du bouton social"
+L.SocialButtonMoved = "xanChat : Bouton social déplacé. Utilisez \"Réinitialiser la position du bouton social\" dans les options de xanChat pour le remettre en place."
+L.SocialButtonReset = "xanChat : Le bouton social est revenu à sa position par défaut."
+L.SocialButtonDragHint = "xanChat : Maintenez |cFF99CC33Maj|r en faisant glisser pour déplacer le bouton social."

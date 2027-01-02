@@ -193,3 +193,10 @@ L.MoveSocialButtonInfo = "Mover el botón social y el marco de alertas al fondo.
 
 L.PageLimitText = "Páginas recientes de chat para mostrar en Copiar Chat. |cFF99CC33(0 sin límite)|r"
 L.KeepUnsentChatText = "Conservar el texto de chat no enviado al hacer clic fuera del cuadro de chat. |cFF99CC33(Escape o enviar lo borra)|r"
+L.MoveSocialDragInfo = "Mover el botón social: mantén |cFF99CC33Shift|r y arrástralo a donde quieras."
+L.MoveSocialDragOn = "xanChat: Shift + arrastrar para mover el botón social [|cFF99CC33ACTIVADO|r]"
+L.MoveSocialDragOff = "xanChat: Shift + arrastrar para mover el botón social [|cFF99CC33DESACTIVADO|r]"
+L.ResetSocialButton = "Restablecer posición del botón social"
+L.SocialButtonMoved = "xanChat: Botón social movido. Usa \"Restablecer posición del botón social\" en las opciones de xanChat para regresarlo a su lugar."
+L.SocialButtonReset = "xanChat: El botón social regresó a su posición predeterminada."
+L.SocialButtonDragHint = "xanChat: Mantén |cFF99CC33Shift|r mientras arrastras para mover el botón social."

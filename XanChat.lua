@@ -911,6 +911,7 @@ local DEFAULTS = {
 	keepUnsentChatText = true,
 	hideChatMenuButton = false,
 	moveSocialButtonToBottom = false,
+	moveSocialButton = true,
 	hideSideButtonBars = false,
 	pageBufferLimit = 0,
 	debugWrapper = false,
@@ -1092,12 +1093,172 @@ local function hideSocialButton()
 	end
 end
 
+-- ============================================================================
+-- SOCIAL BUTTON POSITION (Shift + drag)
+-- ============================================================================
+-- Retail/Forever: the social button (QuickJoinToastButton) is placed by ChatAlertFrame, the
+-- container that also holds the toasts and re-anchors them, so the container is what moves.
+-- Classic clients: FriendsMicroButton sits in ChatFrame1's button column, a layout frame that
+-- re-anchors its children, so it is parented to UIParent while it has a saved position.
+
+local socialState = {}
+
+-- handle (what the player drags), mover (what moves), inColumn (classic layout column)
+local function getSocialButtonFrames()
+	local quickJoin, alertFrame = _G.QuickJoinToastButton, _G.ChatAlertFrame
+	if quickJoin and alertFrame then
+		return quickJoin, alertFrame, false
+	end
+	local friends = _G.FriendsMicroButton
+	if friends then
+		return friends, friends, true
+	end
+end
+
+-- Blizzard's own placement, taken once before xanChat moves anything
+local function captureSocialDefault(mover)
+	if socialState.parent then return end
+	socialState.parent = mover:GetParent()
+	socialState.points = {}
+	for i = 1, mover:GetNumPoints() do
+		socialState.points[i] = { mover:GetPoint(i) }
+	end
+end
+
+-- keeps the whole button on screen, the container is smaller than the button it holds
+local function clampSocialMover(handle, mover)
+	local extraW = math.max(0, (handle:GetWidth() or 0) - (mover:GetWidth() or 0))
+	local extraH = math.max(0, (handle:GetHeight() or 0) - (mover:GetHeight() or 0))
+	mover:SetClampRectInsets(-extraW, extraW, extraH, 0)
+	mover:SetClampedToScreen(true)
+end
+
+local function socialButtonHidden(inColumn)
+	if inColumn then
+		-- the classic button is hidden with the side button bars
+		return _G.XCHT_DB.hideSideButtonBars
+	end
+	return _G.XCHT_DB.hideSocial
+end
+
 local function moveSocialButtonToBottom()
 	if not addon.IsRetail or not _G.XCHT_DB.moveSocialButtonToBottom then return end
-	if _G.ChatAlertFrame and _G.ChatFrame1 then
-		_G.ChatAlertFrame:ClearAllPoints()
-		_G.ChatAlertFrame:SetPoint("TOPLEFT", _G.ChatFrame1, "BOTTOMLEFT", -33, -60)
+	local handle, mover = getSocialButtonFrames()
+	if mover == _G.ChatAlertFrame and _G.ChatFrame1 then
+		mover:ClearAllPoints()
+		mover:SetPoint("TOPLEFT", _G.ChatFrame1, "BOTTOMLEFT", -33, -60)
+		-- the chat frame sits low in Edit Mode's default layout, keep the button on screen
+		clampSocialMover(handle, mover)
 	end
+end
+
+local function restoreSocialDefault(mover, inColumn)
+	if not socialState.parent then return end
+	mover:ClearAllPoints()
+	if inColumn then
+		mover:SetParent(socialState.parent)
+		if socialState.parent.MarkDirty then
+			socialState.parent:MarkDirty()
+		end
+		return
+	end
+	for _, pt in ipairs(socialState.points) do
+		mover:SetPoint(pt[1], pt[2], pt[3], pt[4], pt[5])
+	end
+	moveSocialButtonToBottom()
+end
+
+local function applySocialButtonPosition()
+	local handle, mover, inColumn = getSocialButtonFrames()
+	if not mover or socialButtonHidden(inColumn) then return end
+	local pos = _G.XCHT_DB.socialButtonPos
+	if type(pos) ~= "table" or not pos.point then return end
+
+	if inColumn and mover:GetParent() ~= _G.UIParent then
+		mover:SetParent(_G.UIParent)
+		if socialState.parent and socialState.parent.MarkDirty then
+			socialState.parent:MarkDirty()
+		end
+	end
+	mover:ClearAllPoints()
+	mover:SetPoint(pos.point, _G.UIParent, pos.relPoint or pos.point, pos.x or 0, pos.y or 0)
+	clampSocialMover(handle, mover)
+end
+
+local function onSocialDragStart()
+	if not _G.XCHT_DB.moveSocialButton then return end
+	local handle, mover, inColumn = getSocialButtonFrames()
+	if not mover or socialButtonHidden(inColumn) then return end
+
+	if not _G.IsShiftKeyDown() then
+		if not socialState.hinted then
+			socialState.hinted = true
+			DEFAULT_CHAT_FRAME:AddMessage(addon.L.SocialButtonDragHint)
+		end
+		return
+	end
+
+	-- leave the layout column at the same spot on screen before moving
+	if inColumn and mover:GetParent() ~= _G.UIParent then
+		local left, bottom = mover:GetLeft(), mover:GetBottom()
+		local scale = mover:GetEffectiveScale() / _G.UIParent:GetEffectiveScale()
+		mover:SetParent(_G.UIParent)
+		mover:ClearAllPoints()
+		if left and bottom then
+			mover:SetPoint("BOTTOMLEFT", _G.UIParent, "BOTTOMLEFT", left * scale, bottom * scale)
+		end
+		if socialState.parent and socialState.parent.MarkDirty then
+			socialState.parent:MarkDirty()
+		end
+	end
+
+	clampSocialMover(handle, mover)
+	mover:SetMovable(true)
+	mover:StartMoving()
+	socialState.dragging = true
+end
+
+local function onSocialDragStop()
+	if not socialState.dragging then return end
+	socialState.dragging = nil
+	local _, mover = getSocialButtonFrames()
+	if not mover then return end
+
+	mover:StopMovingOrSizing()
+	-- keep it out of WoW's layout cache, the position is saved by xanChat
+	if mover.SetUserPlaced then
+		mover:SetUserPlaced(false)
+	end
+
+	local point, _, relPoint, x, y = mover:GetPoint(1)
+	if not point or addon.isSecretValue(x) or addon.isSecretValue(y) then return end
+	x, y = math.floor((x or 0) + 0.5), math.floor((y or 0) + 0.5)
+	_G.XCHT_DB.socialButtonPos = { point = point, relPoint = relPoint or point, x = x, y = y }
+	mover:ClearAllPoints()
+	mover:SetPoint(point, _G.UIParent, relPoint or point, x, y)
+	DEFAULT_CHAT_FRAME:AddMessage(addon.L.SocialButtonMoved)
+end
+
+local function setupSocialButtonMoving()
+	local handle, mover = getSocialButtonFrames()
+	if not handle or not mover then return end
+	captureSocialDefault(mover)
+
+	if not socialState.hooked and handle.HookScript then
+		handle:RegisterForDrag("LeftButton")
+		handle:HookScript("OnDragStart", onSocialDragStart)
+		handle:HookScript("OnDragStop", onSocialDragStop)
+		socialState.hooked = true
+	end
+end
+
+function addon.ResetSocialButtonPosition()
+	_G.XCHT_DB.socialButtonPos = nil
+	local _, mover, inColumn = getSocialButtonFrames()
+	if mover then
+		restoreSocialDefault(mover, inColumn)
+	end
+	DEFAULT_CHAT_FRAME:AddMessage(addon.L.SocialButtonReset)
 end
 
 local function hideChatMenuButton()
@@ -1213,7 +1374,9 @@ function addon:OnLoad()
 	end
 
 	hideSocialButton()
+	setupSocialButtonMoving()
 	moveSocialButtonToBottom()
+	applySocialButtonPosition()
 	hideChatMenuButton()
 	hideVoiceButtons()
 
